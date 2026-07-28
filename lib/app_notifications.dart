@@ -4,16 +4,18 @@ import 'app_colors.dart';
 import 'app_textstyles.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── NotificationsScreen ───────────────────────────────────────────────────────
+// ── InboxNotificationsScreen ──────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
-class NotificationsScreen extends StatefulWidget {
-  const NotificationsScreen({super.key});
+class InboxNotificationsScreen extends StatefulWidget {
+  const InboxNotificationsScreen({super.key});
 
   @override
-  State<NotificationsScreen> createState() => _NotificationsScreenState();
+  State<InboxNotificationsScreen> createState() =>
+      _InboxNotificationsScreenState();
 }
 
-class _NotificationsScreenState extends State<NotificationsScreen>
+class _InboxNotificationsScreenState
+    extends State<InboxNotificationsScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 400));
@@ -24,6 +26,10 @@ class _NotificationsScreenState extends State<NotificationsScreen>
   void initState() {
     super.initState();
     _c.forward();
+    // Load notifications from API on screen open
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      NotificationsProvider.of(context).loadNotifications();
+    });
   }
 
   @override
@@ -43,46 +49,40 @@ class _NotificationsScreenState extends State<NotificationsScreen>
           tag: 'Risk Alert',
         );
       case NotificationType.checkinReminder:
-        return _NotifMeta(
+        return const _NotifMeta(
           icon: Icons.wb_sunny_outlined,
           color: Colors.orange,
-          bg: const Color(0xFFFFF3E0),
+          bg: Color(0xFFFFF3E0),
           tag: 'Check-In',
         );
       case NotificationType.weeklyTool:
-        return _NotifMeta(
+        return const _NotifMeta(
           icon: Icons.assignment_outlined,
-          color: const Color(0xFF1565C0),
-          bg: const Color(0xFFE3F2FD),
+          color: Color(0xFF1565C0),
+          bg: Color(0xFFE3F2FD),
           tag: 'Weekly Tools',
         );
       case NotificationType.periodPrediction:
-        return _NotifMeta(
+        return const _NotifMeta(
           icon: Icons.calendar_today_outlined,
-          color: const Color(0xFF9C27B0),
-          bg: const Color(0xFFF3E5F5),
+          color: Color(0xFF9C27B0),
+          bg: Color(0xFFF3E5F5),
           tag: 'Cycle',
         );
       case NotificationType.labResult:
-        return _NotifMeta(
+        return const _NotifMeta(
           icon: Icons.biotech_outlined,
           color: AppColors.primary,
           bg: AppColors.iconBg,
           tag: 'Labs',
         );
       case NotificationType.systemMessage:
-        return _NotifMeta(
+      default:
+        return const _NotifMeta(
           icon: Icons.info_outline,
           color: AppColors.textMedium,
           bg: AppColors.surfaceLight,
           tag: 'System',
-        );
-      default:
-        return _NotifMeta(
-          icon: Icons.notifications_outlined,
-          color: AppColors.textMedium,
-          bg: AppColors.surfaceLight,
-          tag: 'Notification',
         );
     }
   }
@@ -133,9 +133,11 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             AnimatedBuilder(
                               animation: notifier,
                               builder: (_, __) => Text(
-                                notifier.hasUnread
-                                    ? '${notifier.unreadCount} unread'
-                                    : 'All caught up',
+                                notifier.isLoading
+                                    ? 'Loading...'
+                                    : notifier.hasUnread
+                                        ? '${notifier.unreadCount} unread'
+                                        : 'All caught up',
                                 style: AppTextStyles.smallText,
                               ),
                             ),
@@ -147,9 +149,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         animation: notifier,
                         builder: (_, __) => notifier.hasUnread
                             ? TextButton(
-                                onPressed: () {
-                                  notifier.markAllAsRead();
-                                },
+                                onPressed: () => notifier.markAllAsRead(),
                                 child: Text('Mark all read',
                                     style: AppTextStyles.linkText
                                         .copyWith(fontSize: 13)),
@@ -169,43 +169,66 @@ class _NotificationsScreenState extends State<NotificationsScreen>
               child: AnimatedBuilder(
                 animation: notifier,
                 builder: (_, __) {
+                  // Loading state
+                  if (notifier.isLoading &&
+                      notifier.notifications.isEmpty) {
+                    return const Center(
+                        child: CircularProgressIndicator(
+                            color: AppColors.primary));
+                  }
+
                   final notifications = notifier.notifications;
 
                   if (notifications.isEmpty) {
-                    return _EmptyState();
+                    return RefreshIndicator(
+                      onRefresh: notifier.loadNotifications,
+                      child: ListView(
+                        children: [
+                          SizedBox(
+                            height:
+                                MediaQuery.of(context).size.height * 0.5,
+                            child: _EmptyState(),
+                          ),
+                        ],
+                      ),
+                    );
                   }
 
                   // Group into unread / earlier
                   final unread =
                       notifications.where((n) => !n.isRead).toList();
-                  final read = notifications.where((n) => n.isRead).toList();
+                  final read =
+                      notifications.where((n) => n.isRead).toList();
 
-                  return ListView(
-                    padding: const EdgeInsets.only(bottom: 24),
-                    children: [
-                      if (unread.isNotEmpty) ...[
-                        _SectionHeader(label: 'NEW'),
-                        ...unread.map((n) => _NotificationTile(
-                              notification: n,
-                              meta: _metaFor(n.type),
-                              timeAgo: _timeAgo(n.timestamp),
-                              onTap: () => notifier.markAsRead(n.id),
-                              onDismiss: () =>
-                                  notifier.deleteNotification(n.id),
-                            )),
+                  return RefreshIndicator(
+                    onRefresh: notifier.loadNotifications,
+                    child: ListView(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      children: [
+                        if (unread.isNotEmpty) ...[
+                          const _SectionHeader(label: 'NEW'),
+                          ...unread.map((n) => _NotificationTile(
+                                notification: n,
+                                meta: _metaFor(n.type),
+                                timeAgo: _timeAgo(n.timestamp),
+                                onTap: () => notifier.markAsRead(n.id),
+                                onDismiss: () =>
+                                    notifier.deleteNotification(n.id),
+                              )),
+                        ],
+                        if (read.isNotEmpty) ...[
+                          const _SectionHeader(label: 'EARLIER'),
+                          ...read.map((n) => _NotificationTile(
+                                notification: n,
+                                meta: _metaFor(n.type),
+                                timeAgo: _timeAgo(n.timestamp),
+                                onTap: () {},
+                                onDismiss: () =>
+                                    notifier.deleteNotification(n.id),
+                              )),
+                        ],
                       ],
-                      if (read.isNotEmpty) ...[
-                        _SectionHeader(label: 'EARLIER'),
-                        ...read.map((n) => _NotificationTile(
-                              notification: n,
-                              meta: _metaFor(n.type),
-                              timeAgo: _timeAgo(n.timestamp),
-                              onTap: () {},
-                              onDismiss: () =>
-                                  notifier.deleteNotification(n.id),
-                            )),
-                      ],
-                    ],
+                    ),
                   );
                 },
               ),
@@ -244,7 +267,7 @@ class _EmptyState extends StatelessWidget {
             Container(
               width: 72,
               height: 72,
-              decoration: BoxDecoration(
+              decoration: const BoxDecoration(
                 color: AppColors.iconBg,
                 shape: BoxShape.circle,
               ),
@@ -259,7 +282,8 @@ class _EmptyState extends StatelessWidget {
                     color: AppColors.textDark)),
             const SizedBox(height: 6),
             const Text('You\'re all caught up!',
-                style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
+                style: TextStyle(
+                    fontSize: 13, color: AppColors.textMedium)),
           ],
         ),
       );
@@ -438,7 +462,8 @@ class NotificationBadge extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: const Color(0xFFE53E3E),
                       borderRadius: BorderRadius.circular(7),
-                      border: Border.all(color: Colors.white, width: 1.5),
+                      border:
+                          Border.all(color: Colors.white, width: 1.5),
                     ),
                     child: Center(
                       child: Text(

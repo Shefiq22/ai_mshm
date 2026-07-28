@@ -1,0 +1,565 @@
+import 'package:flutter/material.dart';
+import 'app_colors.dart';
+import 'app_textstyles.dart';
+import 'api_service.dart';
+import 'rppg_capture_screen.dart';
+
+class RppgSensorScreen extends StatefulWidget {
+  const RppgSensorScreen({super.key});
+  @override
+  State<RppgSensorScreen> createState() => _RppgSensorScreenState();
+}
+
+class _RppgSensorScreenState extends State<RppgSensorScreen> {
+  bool _loading = true;
+  String? _error;
+
+  Map<String, dynamic>? _latestSession;
+  Map<String, dynamic>? _regressionScores;
+  String? _moodLabel;
+  double? _moodConfidence;
+  List<Map<String, dynamic>> _sessions = [];
+  int _nSessions = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() { _loading = true; _error = null; });
+    try {
+      final result = await ApiService.getPassiveSensingSummary();
+      if (!mounted) return;
+
+      if (ApiService.isSuccess(result)) {
+        final data = (result['data'] as Map<String, dynamic>?) ?? {};
+        final rawSessions = data['sessions'];
+        final sessions = rawSessions is List ? rawSessions : <dynamic>[];
+        final regression = data['regression'] as Map<String, dynamic>?;
+        final mood = data['mood_check'] as Map<String, dynamic>?;
+
+        Map<String, dynamic>? latest;
+        if (sessions.isNotEmpty) {
+          latest = Map<String, dynamic>.from(sessions.first as Map);
+        }
+
+        // Parse mood from best_prediction format
+        String? moodLabel;
+        double? moodConfidence;
+        if (mood != null) {
+          final best = mood['best_prediction'] as Map<String, dynamic>?;
+          moodLabel = best?['label'] as String? ?? mood['mood_class'] as String?;
+          moodConfidence = (best?['confidence'] as num?)?.toDouble()
+              ?? (mood['confidence'] as num?)?.toDouble();
+        }
+
+        if (mounted) setState(() {
+          _latestSession = latest;
+          _regressionScores = regression;
+          _moodLabel = moodLabel;
+          _moodConfidence = moodConfidence;
+          _nSessions = data['nSessions'] as int? ?? sessions.length;
+          _sessions = sessions
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        });
+
+        debugPrint('>>> Sensing regression keys: ${regression?.keys.toList()}');
+        debugPrint('>>> Sensing regression values: ${regression?.entries.map((e) => "${e.key}: ${e.value.runtimeType} = ${e.value}").toList()}');
+        debugPrint('>>> Sensing mood: $mood');
+        debugPrint('>>> Sensing latest session keys: ${latest?.keys.toList()}');
+      } else {
+        if (mounted) setState(() => _error = 'Sensing data not available yet. Start a capture to begin tracking.');
+      }
+    } catch (e) {
+      debugPrint('>>> Sensing screen load error: $e');
+      if (mounted) setState(() => _error = 'Sensing data not available yet. Start a capture to begin tracking.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openCapture() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => const RppgCaptureScreen()),
+    );
+    if (result != null) _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      appBar: AppBar(
+        backgroundColor: AppColors.primary,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          onPressed: () => Navigator.pop(context),
+        ),
+        titleSpacing: 0,
+        title: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Passive Sensing',
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white)),
+              Text('rPPG V8 — Autonomic health monitoring',
+                  style: TextStyle(fontSize: 12, color: Colors.white70)),
+            ]),
+      ),
+      body: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: _loading
+              ? const Center(
+                  child:
+                      CircularProgressIndicator(color: AppColors.primary))
+              : ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    if (_error != null) _errorBanner(),
+                    _captureStatusCard(),
+                    const SizedBox(height: 16),
+                    if (_latestSession != null) ...[
+                      _latestSessionCard(),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_regressionScores != null &&
+                        _regressionScores!.isNotEmpty) ...[
+                      _regressionScoresCard(),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_moodLabel != null) ...[
+                      _moodCheckCard(),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_sessions.isNotEmpty)
+                      _sessionHistoryCard()
+                    else
+                      _emptyStateCard(),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _errorBanner() => Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+            color: AppColors.warningAmber.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
+        child: Row(children: [
+          const Icon(Icons.info_outline, size: 16, color: AppColors.warningAmber),
+          const SizedBox(width: 8),
+          Expanded(
+              child: Text(_error!,
+                  style: const TextStyle(
+                      fontSize: 13, color: AppColors.warningAmber))),
+        ]),
+      );
+
+  Widget _card({required Widget child}) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.cardBorder)),
+        child: child,
+      );
+
+  Widget _captureStatusCard() => _card(
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(children: [
+                      Icon(Icons.access_time,
+                          size: 18, color: AppColors.primary),
+                      SizedBox(width: 8),
+                      Text('Capture Status',
+                          style: AppTextStyles.cardTitle),
+                    ]),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                          color: AppColors.riskLow.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(20)),
+                      child: const Text('Ready',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.riskLow)),
+                    ),
+                  ]),
+              const SizedBox(height: 14),
+              Row(children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _openCapture,
+                    icon: const Icon(Icons.camera_alt_outlined,
+                        color: Colors.white, size: 18),
+                    label: const Text('Start Capture'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: _load,
+                  icon: const Icon(Icons.show_chart,
+                      size: 18, color: AppColors.primary),
+                  label: const Text('Refresh',
+                      style: TextStyle(color: AppColors.primary)),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 14, horizontal: 14),
+                    side: const BorderSide(color: AppColors.primary),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ]),
+            ]),
+      );
+
+  Widget _latestSessionCard() {
+    final ts = (_latestSession!['recorded_at'] as String?)
+        ?? (_latestSession!['capturedAt'] as String?)
+        ?? '';
+    String metric(String key, {String suffix = ''}) {
+      final v = _latestSession![key];
+      if (v == null) return '—';
+      if (v is num) {
+        return '${v.toStringAsFixed(v.abs() < 10 ? 3 : 2)}$suffix';
+      }
+      return '$v$suffix';
+    }
+
+    return _card(
+      child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Icon(Icons.auto_awesome,
+                  size: 18, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: Text('Latest Session — $ts',
+                      style: AppTextStyles.cardTitle)),
+            ]),
+            const SizedBox(height: 12),
+            Wrap(spacing: 10, runSpacing: 10, children: [
+              _metricPill('ASI', metric('asi')),
+              _metricPill('AC', metric('ac')),
+              _metricPill('DC', metric('dc')),
+              _metricPill('AC/DC', metric('acDcRatio')),
+              _metricPill('Pulse Amp', metric('pulseAmplitude')),
+              _metricPill(
+                  'Quality', metric('signalQuality', suffix: '%')),
+            ]),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                  child: Text(
+                      'HR Trend: ${metric('hrTrend')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+              Expanded(
+                  child: Text(
+                      'RMSSD Trend: ${metric('rmssdTrend')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                  child: Text(
+                      'HR: ${metric('heartRate', suffix: ' bpm')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+              Expanded(
+                  child: Text(
+                      'RMSSD: ${metric('rmssd', suffix: ' ms')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+            ]),
+            const SizedBox(height: 4),
+            Row(children: [
+              Expanded(
+                  child: Text(
+                      'SpO₂: ${metric('estimatedSpO2', suffix: '%')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+              Expanded(
+                  child: Text(
+                      'Resp Rate: ${metric('respiratoryRate', suffix: ' /min')}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textMedium))),
+            ]),
+          ]),
+    );
+  }
+
+  Widget _metricPill(String label, String value) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceLight,
+            borderRadius: BorderRadius.circular(8)),
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: const TextStyle(
+                      fontSize: 10, color: AppColors.textMedium)),
+              Text(value,
+                  style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textDark)),
+            ]),
+      );
+
+  static const Map<String, String> _regressionLabels = {
+    'Sleep_Quality': 'Sleep Quality',
+    'Focus_Memory': 'Focus & Memory',
+    'Mental_Wellness': 'Mental Wellness',
+    'Mood_Score': 'Mood Score',
+    'Metabolic_Syndrome_Risk': 'Metabolic Syndrome Risk',
+    'T2D_Metabolic_Risk_Index': 'T2D Metabolic Risk Index',
+    'Cardiovascular_Risk_Score': 'Cardiovascular Risk Score',
+    'Heart_Failure_Alert_Score': 'Heart Failure Alert Score',
+    'Chronic_Stress_Severity': 'Chronic Stress Severity',
+    'Infertility_Reproductive_Risk': 'Infertility Reproductive Risk',
+  };
+
+  double _extractScore(dynamic v) {
+    if (v is num) return v.toDouble();
+    if (v is Map) {
+      if (v['ensemble'] is num) return (v['ensemble'] as num).toDouble();
+      if (v['score'] is num) return (v['score'] as num).toDouble();
+      if (v['value'] is num) return (v['value'] as num).toDouble();
+    }
+    return 0;
+  }
+
+  String _extractLabel(dynamic v) {
+    if (v is Map) {
+      return (v['label'] ?? v['risk_level'] ?? '')?.toString() ?? '';
+    }
+    return '';
+  }
+
+  Widget _regressionScoresCard() {
+    final entries = _regressionScores!.entries
+        .where((e) => _extractScore(e.value) > 0)
+        .toList();
+    return _card(
+      child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(children: [
+              Icon(Icons.bar_chart, size: 18, color: AppColors.primary),
+              SizedBox(width: 8),
+              Text('Regression Scores', style: AppTextStyles.cardTitle),
+            ]),
+            const SizedBox(height: 4),
+            Text('Based on $_nSessions session${_nSessions == 1 ? '' : 's'}',
+                style: const TextStyle(
+                    fontSize: 12, color: AppColors.textMedium)),
+            const SizedBox(height: 8),
+            for (final entry in entries) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        _regressionLabels[entry.key] ?? entry.key,
+                                        style: const TextStyle(
+                                            fontSize: 14, color: AppColors.textDark)),
+                                    Text(_scoreDescription(entry.key, _extractScore(entry.value)),
+                                        style: const TextStyle(
+                                            fontSize: 11,
+                                            color: AppColors.textMedium)),
+                                  ]),
+                            ),
+                            const SizedBox(width: 8),
+                            Text('${_extractScore(entry.value).toStringAsFixed(1)}%',
+                                style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: _scoreColor(
+                                        _extractScore(entry.value)))),
+                          ]),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: (_extractScore(entry.value) / 100)
+                              .clamp(0.0, 1.0),
+                          minHeight: 4,
+                          backgroundColor: _scoreColor(
+                                  _extractScore(entry.value))
+                              .withOpacity(0.15),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                              _scoreColor(_extractScore(entry.value))),
+                        ),
+                      ),
+                    ]),
+              ),
+            ],
+          ]),
+    );
+  }
+
+  Color _scoreColor(double pct) => AppColors.riskLow;
+
+  String _scoreDescription(String key, double score) {
+    final isRisk = key.contains('Risk') || key.contains('Severity');
+    if (isRisk) {
+      if (score < 25) return 'Low risk — well managed';
+      if (score < 50) return 'Moderate risk — monitor closely';
+      if (score < 75) return 'Elevated risk — consult provider';
+      return 'High risk — seek care';
+    }
+    if (score >= 80) return 'Excellent';
+    if (score >= 60) return 'Good';
+    if (score >= 40) return 'Fair';
+    return 'Needs attention';
+  }
+
+  Widget _moodCheckCard() => _card(
+        child: Column(children: [
+          const Row(children: [
+            Icon(Icons.psychology_outlined,
+                size: 18, color: AppColors.primary),
+            SizedBox(width: 8),
+            Text('Mood Check', style: AppTextStyles.cardTitle),
+          ]),
+          const SizedBox(height: 14),
+          Text(_moodLabel ?? '—',
+              style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textDark)),
+          const SizedBox(height: 4),
+          if (_moodConfidence != null)
+            Text(
+                'Confidence: ${(_moodConfidence! * 100).toStringAsFixed(0)}%',
+                style: const TextStyle(
+                    fontSize: 13, color: AppColors.textMedium)),
+        ]),
+      );
+
+  Widget _sessionHistoryCard() => _card(
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                const Icon(Icons.show_chart,
+                    size: 18, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Text('Session History ($_nSessions)',
+                    style: AppTextStyles.cardTitle),
+              ]),
+              const SizedBox(height: 8),
+              for (final s in _sessions.take(10))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                              '${s['recorded_at'] ?? s['created_at'] ?? s['session_type'] ?? ''}',
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMedium)),
+                        ),
+                        Text(
+                            'HR ${s['heart_rate'] ?? s['hr'] ?? '—'}  '
+                            'RMSSD ${s['rmssd'] ?? '—'}',
+                            style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textDark)),
+                        const SizedBox(width: 8),
+                        Text('${s['session_quality'] ?? ''}',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: s['session_quality'] == 'good'
+                                    ? AppColors.riskLow
+                                    : AppColors.warningAmber)),
+                      ]),
+                ),
+            ]),
+      );
+
+  Widget _emptyStateCard() => _card(
+        child: Column(children: [
+          const SizedBox(height: 8),
+          Icon(Icons.sensors_outlined, size: 48,
+              color: AppColors.primary.withOpacity(0.3)),
+          const SizedBox(height: 12),
+          const Text('No sessions yet',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
+                  color: AppColors.textDark)),
+          const SizedBox(height: 6),
+          const Text(
+            'Start a camera capture to measure your heart rate, '
+            'stress level, and autonomic health metrics.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, color: AppColors.textMedium,
+                height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            onPressed: _openCapture,
+            icon: const Icon(Icons.camera_alt_outlined,
+                color: Colors.white, size: 18),
+            label: const Text('Start First Capture'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              padding: const EdgeInsets.symmetric(
+                  vertical: 12, horizontal: 24),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      );
+}

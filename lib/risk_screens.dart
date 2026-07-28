@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'dart:math' as math;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
-import 'widgets.dart';
-import 'dart:math' as math;
+import 'api_service.dart';
 
-// ─── PCOS Risk Score Screen ───────────────────────────────────────────────────
+// ─── MAMH Risk Score Screen ───────────────────────────────────────────────────
 class RiskScoreScreen extends StatefulWidget {
   const RiskScoreScreen({super.key});
   @override
@@ -15,8 +16,21 @@ class RiskScoreScreen extends StatefulWidget {
 class _RiskScoreState extends State<RiskScoreScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _gauge = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1200))
-    ..forward();
+      vsync: this, duration: const Duration(milliseconds: 1200));
+
+  bool _loading = true;
+  String? _error;
+  double _riskScore = 0.0;
+  String _riskTier = 'Pending';
+  String? _userSex;
+  List<_Factor> _factors = [];
+  List<_Explanation> _explanations = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
 
   @override
   void dispose() {
@@ -24,38 +38,70 @@ class _RiskScoreState extends State<RiskScoreScreen>
     super.dispose();
   }
 
-  // ── Contributing factors — includes all cycle ML variables from spec ───────
-  static const _factors = [
-    _Factor('LH/FSH Ratio', 0.14, true),
-    _Factor('Fasting Insulin', 0.11, true),
-    _Factor('CycleWithPeakorNot', 0.10, true),
-    _Factor('LengthofCycle', 0.09, true),
-    _Factor('Ovarian Volume', 0.07, true),
-    _Factor('LengthofLutealPhase', 0.06, true),
-    _Factor('BMI', -0.04, false),
-    _Factor('TotalMensesScore', 0.03, true),
-  ];
+  Future<void> _loadData() async {
+    setState(() => _loading = true);
+    try {
+      final result = await ApiService.getPcosRiskScore();
+      if (!mounted) return;
+      if (ApiService.isSuccess(result)) {
+        final data = (result['data'] as Map<String, dynamic>?) ?? result;
+        _riskScore = (data['risk_score'] as num?)?.toDouble() ?? 0.0;
+        _riskTier = (data['risk_tier'] as String?) ?? 'Pending';
 
-  static const _explanations = [
-    _Explanation('LH/FSH Ratio',
-        'Elevated LH relative to FSH suggests hormonal imbalance'),
-    _Explanation('Fasting Insulin',
-        'Higher insulin levels indicate insulin resistance'),
-    _Explanation('CycleWithPeakorNot',
-        'Anovulatory cycles detected — no ovulation peak logged this cycle'),
-    _Explanation('LengthofCycle',
-        'Irregular cycle length increases anovulatory risk in the model'),
-    _Explanation('Ovarian Volume',
-        'Enlarged ovaries with multiple follicles detected'),
-    _Explanation('LengthofLutealPhase',
-        'Luteal phase computed as cycle length minus estimated ovulation day'),
-    _Explanation(
-        'BMI', 'Your BMI is within a healthy range, lowering risk'),
-    _Explanation('TotalMensesScore',
-        'Heavy or irregular bleeding pattern contributes to risk score'),
-  ];
+        final shap = (data['shap_values'] as Map<String, dynamic>?) ??
+            (data['feature_contributions'] as Map<String, dynamic>?) ??
+            {};
+        final features = (data['features'] as Map<String, dynamic>?) ?? {};
+        final expls = (data['explanations'] as Map<String, dynamic>?) ??
+            (data['descriptions'] as Map<String, dynamic>?) ??
+            {};
+        final rawFactors = (data['factors'] as List?) ??
+            (data['contributing_factors'] as List?);
 
-  /// ML variable sub-label for display under factor name
+        if (rawFactors != null) {
+          _factors = rawFactors.map((f) {
+            final name = (f is Map ? (f['name'] as String?) ?? '' : f.toString());
+            final featureVal = features[name] ?? shap[name];
+            final val = (f is Map ? (f['value'] as num?)?.toDouble() : featureVal as num?)?.toDouble() ?? 0.0;
+            final pos = val >= 0;
+            return _Factor(name, val.abs(), pos);
+          }).toList();
+        } else {
+          _factors = shap.entries
+              .map((e) => _Factor(e.key, (e.value as num).toDouble().abs(), (e.value as num).toDouble() >= 0))
+              .toList()
+            ..sort((a, b) => b.value.compareTo(a.value));
+        }
+
+        _explanations = _factors.map((f) {
+          final body = (expls[f.name] as String?) ?? _defaultExplanation(f.name);
+          return _Explanation(f.name, body);
+        }).toList();
+
+        if (_riskScore > 0) _gauge.forward();
+      } else {
+        _error = 'Unable to load risk score. Complete check-ins to generate your assessment.';
+      }
+    } catch (_) {
+      if (mounted) _error = 'Could not load risk data. Pull to refresh.';
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  String _defaultExplanation(String name) {
+    const defaults = {
+      'LH/FSH Ratio': 'Elevated LH relative to FSH suggests hormonal imbalance',
+      'Fasting Insulin': 'Higher insulin levels indicate insulin resistance',
+      'CycleWithPeakorNot': 'Anovulatory cycles detected — no ovulation peak logged this cycle',
+      'LengthofCycle': 'Irregular cycle length increases anovulatory risk in the model',
+      'Ovarian Volume': 'Enlarged ovaries with multiple follicles detected',
+      'LengthofLutealPhase': 'Luteal phase computed as cycle length minus estimated ovulation day',
+      'BMI': 'Your BMI is within a healthy range, lowering risk',
+      'TotalMensesScore': 'Heavy or irregular bleeding pattern contributes to risk score',
+    };
+    return defaults[name] ?? 'This factor contributes to your overall risk score.';
+  }
+
   String _mlSubLabel(String name) {
     const map = {
       'CycleWithPeakorNot': 'anovulatory_rate',
@@ -67,6 +113,16 @@ class _RiskScoreState extends State<RiskScoreScreen>
       'TotalDaysofFertility': 'mean_fertility_days',
     };
     return map[name] ?? '';
+  }
+
+  Color _tierColor(String tier) {
+    switch (tier.toLowerCase()) {
+      case 'low': return AppColors.riskLow;
+      case 'moderate': return AppColors.warningAmber;
+      case 'high': return AppColors.riskHigh;
+      case 'critical': return AppColors.riskCritical;
+      default: return AppColors.textMedium;
+    }
   }
 
   @override
@@ -82,10 +138,10 @@ class _RiskScoreState extends State<RiskScoreScreen>
             onPressed: () => Navigator.pop(context)),
         titleSpacing: 0,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('PCOS Risk Score',
+          Text(_userSex == 'male' ? 'MAMH Risk Score' : 'PMOS Risk Score',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('AI-powered assessment', style: AppTextStyles.smallText),
+          const Text('AI-powered assessment', style: AppTextStyles.smallText),
         ]),
         actions: [
           IconButton(
@@ -94,18 +150,39 @@ class _RiskScoreState extends State<RiskScoreScreen>
                   Navigator.pushNamed(context, AppRoutes.riskTrend)),
         ],
       ),
-      body: SingleChildScrollView(
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+          : RefreshIndicator(
+              onRefresh: _loadData,
+              child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         child: Column(children: [
+          if (_error != null)
+            Container(
+              margin: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                  color: AppColors.warningAmber.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
+              child: Row(children: [
+                const Icon(Icons.info_outline, size: 16, color: AppColors.warningAmber),
+                const SizedBox(width: 8),
+                Expanded(child: Text(_error!, style: AppTextStyles.smallText)),
+              ]),
+            ),
           Container(
             color: AppColors.surfaceWhite,
             padding: const EdgeInsets.fromLTRB(16, 24, 16, 20),
             child: AnimatedBuilder(
                 animation: _gauge,
                 builder: (_, __) {
-                  final v = 0.68 *
+                  final displayScore = _riskScore.clamp(0.0, 1.0);
+                  final v = displayScore *
                       CurvedAnimation(
                               parent: _gauge, curve: Curves.easeOutCubic)
                           .value;
+                  final tc = _tierColor(_riskTier);
                   return Column(children: [
                     SizedBox(
                         width: 220,
@@ -124,21 +201,21 @@ class _RiskScoreState extends State<RiskScoreScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                            color: AppColors.riskHigh.withOpacity(0.12),
+                            color: tc.withOpacity(0.12),
                             borderRadius: BorderRadius.circular(20)),
                         child:
                             Row(mainAxisSize: MainAxisSize.min, children: [
                           Icon(Icons.shield_outlined,
-                              size: 13, color: AppColors.riskHigh),
+                              size: 13, color: tc),
                           const SizedBox(width: 4),
-                          Text('Risk Tier: High',
+                          Text('Risk Tier: $_riskTier',
                               style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
-                                  color: AppColors.riskHigh)),
+                                  color: tc)),
                         ])),
                     const SizedBox(height: 6),
-                    Text('Consult healthcare provider',
+                    const Text('Consult healthcare provider',
                         style: AppTextStyles.smallText),
                   ]);
                 }),
@@ -267,7 +344,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                                           shape: BoxShape.circle),
                                       child: Center(
                                           child: Text('${e.key + 1}',
-                                              style: TextStyle(
+                                              style: const TextStyle(
                                                   fontSize: 13,
                                                   fontWeight:
                                                       FontWeight.w700,
@@ -312,7 +389,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                         const SizedBox(width: 8),
                         Expanded(
                             child: Text(
-                                'This score is generated by a machine learning model and is for informational purposes only. Always consult your healthcare provider for diagnosis and treatment decisions.',
+                                'This is your ${_userSex == 'male' ? 'MAMH' : 'PMOS'} Risk Score that shows the overall health conditions. Always consult your healthcare provider for treatment decisions.',
                                 style: AppTextStyles.smallText)),
                       ])),
               const SizedBox(height: 20),
@@ -328,7 +405,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                                 color: AppColors.primary),
                             shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12))),
-                        child: Text('View Trend',
+                        child: const Text('View Trend',
                             style: AppTextStyles.linkText))),
                 const SizedBox(width: 10),
                 Expanded(
@@ -341,7 +418,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                                 vertical: 14),
                             shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12))),
-                        child: Text('Full Breakdown',
+                        child: const Text('Full Breakdown',
                             style: AppTextStyles.buttonText))),
               ]),
               const SizedBox(height: 10),
@@ -369,6 +446,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
           ),
         ]),
       ),
+    ),
     );
   }
 }
@@ -383,8 +461,17 @@ class RiskTrendScreen extends StatefulWidget {
 class _RiskTrendState extends State<RiskTrendScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _chartAnim = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 900))
-    ..forward();
+      vsync: this, duration: const Duration(milliseconds: 900));
+
+  bool _loading = true;
+  String? _error;
+  List<_WeekEntry> _weeklyData = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTrend();
+  }
 
   @override
   void dispose() {
@@ -392,16 +479,37 @@ class _RiskTrendState extends State<RiskTrendScreen>
     super.dispose();
   }
 
-  static const _weeks = [
-    _WeekEntry('W1', 'Jan 6', 0.52, 0.03),
-    _WeekEntry('W2', 'Jan 13', 0.55, 0.03),
-    _WeekEntry('W3', 'Jan 20', 0.61, 0.06),
-    _WeekEntry('W4', 'Jan 27', 0.58, -0.03),
-    _WeekEntry('W5', 'Feb 3', 0.63, 0.05),
-    _WeekEntry('W6', 'Feb 10', 0.65, 0.02),
-    _WeekEntry('W7', 'Feb 17', 0.62, -0.03),
-    _WeekEntry('W8', 'Feb 24', 0.68, 0.06),
-  ];
+  Future<void> _loadTrend() async {
+    setState(() => _loading = true);
+    try {
+      final result = await ApiService.getPredictionHistory();
+      if (!mounted) return;
+      if (ApiService.isSuccess(result)) {
+        final data = (result['data'] as List?) ?? [];
+        final scored = <_WeekEntry>[];
+        for (int i = 0; i < data.length; i++) {
+          final item = data[i] as Map<String, dynamic>;
+          final score = (item['risk_score'] as num?)?.toDouble() ?? 0.0;
+          final week = (item['week'] as String?) ?? 'W${i + 1}';
+          final date = (item['date'] as String?) ?? '';
+          final prevScore = i > 0 ? (data[i - 1] as Map<String, dynamic>)['risk_score'] as num? : null;
+          final delta = prevScore != null ? score - prevScore.toDouble() : 0.0;
+          scored.add(_WeekEntry(week, date, score, delta));
+        }
+        if (scored.isNotEmpty) {
+          _weeklyData = scored;
+          _chartAnim.forward();
+        } else {
+          _error = 'No prediction history available yet.';
+        }
+      } else {
+        _error = 'Unable to load trend data.';
+      }
+    } catch (_) {
+      if (mounted) _error = 'Could not load trend data.';
+    }
+    if (mounted) setState(() => _loading = false);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -419,68 +527,98 @@ class _RiskTrendState extends State<RiskTrendScreen>
           Text('Risk Trend',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('8-week history', style: AppTextStyles.smallText),
+          const Text('8-week history', style: AppTextStyles.smallText),
         ]),
       ),
-      body: SingleChildScrollView(
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+          : RefreshIndicator(
+              onRefresh: _loadTrend,
+              child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         child: Column(children: [
-          Row(children: [
-            Expanded(
-                child: _TrendStatBox(
-                    label: 'Current',
-                    value: '0.68',
-                    valueColor: AppColors.textDark)),
-            const SizedBox(width: 10),
-            Expanded(
-                child: _TrendStatBox(
-                    label: 'vs Last Week',
-                    value: '+0.06',
-                    valueColor: AppColors.riskHigh,
-                    isUp: true)),
-            const SizedBox(width: 10),
-            Expanded(
-                child: _TrendStatBox(
-                    label: '8-wk Δ',
-                    value: '+0.16',
-                    valueColor: AppColors.riskHigh,
-                    isUp: true)),
-          ]),
-          const SizedBox(height: 14),
-          Container(
-            height: 230,
-            decoration: BoxDecoration(
-                color: AppColors.surfaceWhite,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.cardBorder)),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: AnimatedBuilder(
-                animation: _chartAnim,
-                builder: (_, __) => CustomPaint(
-                  painter: _TrendLinePainter(
-                    progress: CurvedAnimation(
-                            parent: _chartAnim,
-                            curve: Curves.easeOutCubic)
-                        .value,
-                    scores: _weeks.map((w) => w.score).toList(),
-                    dates: _weeks.map((w) => w.date).toList(),
+          if (_error != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                  color: AppColors.warningAmber.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
+              child: Row(children: [
+                const Icon(Icons.info_outline, size: 14, color: AppColors.warningAmber),
+                const SizedBox(width: 8),
+                Expanded(child: Text(_error!, style: AppTextStyles.smallText)),
+              ]),
+            ),
+          if (_weeklyData.isNotEmpty) ...[
+            Row(children: [
+              Expanded(
+                  child: _TrendStatBox(
+                      label: 'Current',
+                      value: _weeklyData.last.score.toStringAsFixed(2),
+                      valueColor: AppColors.textDark)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _TrendStatBox(
+                      label: 'vs Last Week',
+                      value: _weeklyData.length >= 2
+                          ? _weeklyData.last.delta >= 0
+                              ? '+${_weeklyData.last.delta.toStringAsFixed(2)}'
+                              : _weeklyData.last.delta.toStringAsFixed(2)
+                          : '—',
+                      valueColor: _weeklyData.length >= 2 && _weeklyData.last.delta >= 0
+                          ? AppColors.riskHigh : AppColors.riskLow,
+                      isUp: _weeklyData.length >= 2 && _weeklyData.last.delta >= 0)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _TrendStatBox(
+                      label: 'Overall Δ',
+                      value: _weeklyData.length >= 2
+                          ? (_weeklyData.last.score - _weeklyData.first.score) >= 0
+                              ? '+${(_weeklyData.last.score - _weeklyData.first.score).toStringAsFixed(2)}'
+                              : (_weeklyData.last.score - _weeklyData.first.score).toStringAsFixed(2)
+                          : '—',
+                      valueColor: _weeklyData.length >= 2 && (_weeklyData.last.score - _weeklyData.first.score) >= 0
+                          ? AppColors.riskHigh : AppColors.riskLow,
+                      isUp: _weeklyData.length >= 2 && (_weeklyData.last.score - _weeklyData.first.score) >= 0)),
+            ]),
+            const SizedBox(height: 14),
+            Container(
+              height: 230,
+              decoration: BoxDecoration(
+                  color: AppColors.surfaceWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.cardBorder)),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                child: AnimatedBuilder(
+                  animation: _chartAnim,
+                  builder: (_, __) => CustomPaint(
+                    painter: _TrendLinePainter(
+                      progress: CurvedAnimation(
+                              parent: _chartAnim,
+                              curve: Curves.easeOutCubic)
+                          .value,
+                      scores: _weeklyData.map((w) => w.score).toList(),
+                      dates: _weeklyData.map((w) => w.date).toList(),
+                    ),
+                    size: Size.infinite,
                   ),
-                  size: Size.infinite,
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 14),
-          Align(
-              alignment: Alignment.centerLeft,
-              child: Text('WEEKLY CHANGES',
-                  style: AppTextStyles.smallText.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                      color: AppColors.textMedium))),
-          const SizedBox(height: 10),
-          ..._weeks.reversed.map((w) => Container(
+            const SizedBox(height: 14),
+            Align(
+                alignment: Alignment.centerLeft,
+                child: Text('WEEKLY CHANGES',
+                    style: AppTextStyles.smallText.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                        color: AppColors.textMedium))),
+            const SizedBox(height: 10),
+            ..._weeklyData.reversed.map((w) => Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.symmetric(
                     horizontal: 14, vertical: 13),
@@ -533,9 +671,10 @@ class _RiskTrendState extends State<RiskTrendScreen>
                 ]),
               )),
           const SizedBox(height: 8),
-        ]),
-      ),
-    );
+        ],
+      ]),
+    ),
+    ));
   }
 }
 
@@ -549,8 +688,17 @@ class ShapDetailScreen extends StatefulWidget {
 class _ShapDetailState extends State<ShapDetailScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _bars = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 900))
-    ..forward();
+      vsync: this, duration: const Duration(milliseconds: 900));
+
+  bool _loading = true;
+  String? _error;
+  List<_BreakdownItem> _items = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
 
   @override
   void dispose() {
@@ -558,67 +706,47 @@ class _ShapDetailState extends State<ShapDetailScreen>
     super.dispose();
   }
 
-  // ── All SHAP items including cycle ML variables ───────────────────────────
-  static const _items = [
-    _BreakdownItem(
-        'LH/FSH Ratio', '2.98', '0.14', '+0.01 vs last wk', true),
-    _BreakdownItem(
-        'Fasting Insulin', '14.2 μU/mL', '0.11', '—  No change', true),
-    _BreakdownItem(
-        'CycleWithPeakorNot', 'No peak', '0.10', '+0.02 vs last wk', true),
-    _BreakdownItem(
-        'LengthofCycle', '45+ days', '0.09', '—  No change', true),
-    _BreakdownItem(
-        'Ovarian Volume', '12.0 mL', '0.07', '—  No change', true),
-    _BreakdownItem(
-        'LengthofLutealPhase', '11 days', '0.06', '—  No change', true),
-    _BreakdownItem(
-        'BMI', '23.1 kg/m²', '-0.04', '+0.01 vs last wk', false),
-    _BreakdownItem(
-        'TotalMensesScore', '2.4 / 3', '0.03', '+0.01 vs last wk', true),
-    _BreakdownItem(
-        'Hirsutism Score', '8 /36', '0.05', '+0.01 vs last wk', true),
-    _BreakdownItem(
-        'PHQ-4 Score', '4 /12', '0.02', '-0.01 vs last wk', true),
-    _BreakdownItem('HbA1c', '5.4 %', '0.01', '—  No change', true),
-    _BreakdownItem(
-        'Acne Severity', '6 /10', '0.03', '+0.01 vs last wk', true),
-    _BreakdownItem(
-        'CLV', '8.2 SD', '0.04', '+0.01 vs last wk', true),
-    _BreakdownItem(
-        'n_cycles', '4 logged', '0.01', '—  No change', true),
-  ];
+  Future<void> _loadData() async {
+    setState(() => _loading = true);
+    try {
+      final pcosResult = await ApiService.getPcosRiskScore();
 
-  static const _descriptions = {
-    'LH/FSH Ratio':
-        'Elevated LH ratio remains the top contributor. LH/FSH of 2.98 is above the normal 1:1 ratio.',
-    'Fasting Insulin':
-        'Insulin of 14.2 μU/mL indicates mild insulin resistance, a key PCOS driver.',
-    'CycleWithPeakorNot':
-        'No ovulation peak was logged this cycle. Anovulatory cycles map directly to anovulatory_rate in the risk model.',
-    'LengthofCycle':
-        'Cycle length of 45+ days (oligomenorrhea) confirms irregular cycles — a primary Rotterdam criterion.',
-    'Ovarian Volume':
-        'Ovarian volume remained stable. Volumes above 10 mL are considered enlarged and contribute to risk.',
-    'LengthofLutealPhase':
-        'Luteal phase of 11 days (mean_luteal). Computed from cycle length minus estimated ovulation day via BBT/rPPG.',
-    'BMI':
-        'Your BMI remains healthy, continuing to lower overall risk. Slight increase reduced its protective effect.',
-    'TotalMensesScore':
-        'Bleeding intensity score (mean_menses_score) derived from daily Spotting/Light/Medium/Heavy logs.',
-    'Hirsutism Score':
-        'Modified Ferriman-Gallwey score increased slightly, indicating mild excess hair growth.',
-    'PHQ-4 Score':
-        'Psychological distress decreased this week, slightly reducing its contribution.',
-    'HbA1c':
-        'HbA1c remains normal. This value has minimal effect on your risk score.',
-    'Acne Severity':
-        'Acne severity increased from last week\'s evening check-ins.',
-    'CLV':
-        'Cycle Length Variability (SD of ≥3 cycle lengths) of 8.2 days exceeds the normal threshold of <5 days.',
-    'n_cycles':
-        'Number of logged cycles. More cycles improve model confidence. Currently 4 cycles logged.',
-  };
+      if (ApiService.isSuccess(pcosResult)) {
+        final data = (pcosResult['data'] as Map<String, dynamic>?) ?? pcosResult;
+        final shap = (data['shap_values'] as Map<String, dynamic>?) ??
+            (data['feature_contributions'] as Map<String, dynamic>?) ?? {};
+        final features = (data['features'] as Map<String, dynamic>?) ?? {};
+        final rawVals = (data['raw_values'] as Map<String, dynamic>?) ??
+            (data['feature_values'] as Map<String, dynamic>?) ??
+            features;
+        final vsLast = (data['vs_last_week'] as Map<String, dynamic>?) ??
+            (data['week_over_week'] as Map<String, dynamic>?) ?? {};
+
+        if (shap.isNotEmpty) {
+          _items = shap.entries.map((e) {
+            final name = e.key;
+            final shapVal = (e.value as num).toDouble();
+            final rawVal = (rawVals[name]?.toString()) ?? '—';
+            final shapStr = shapVal.abs().toStringAsFixed(2);
+            final deltaStr = vsLast.containsKey(name)
+                ? '${shapVal >= 0 ? '+' : ''}${shapVal.toStringAsFixed(2)} vs last wk'
+                : '—';
+            return _BreakdownItem(name, rawVal, shapStr, deltaStr, shapVal >= 0);
+          }).toList()
+            ..sort((a, b) => double.parse(b.shap).compareTo(double.parse(a.shap)));
+        } else {
+          _error = 'No SHAP breakdown available yet.';
+        }
+
+        if (_items.isNotEmpty) _bars.forward();
+      } else {
+        _error = 'Unable to load score breakdown.';
+      }
+    } catch (_) {
+      if (mounted) _error = 'Could not load breakdown data.';
+    }
+    if (mounted) setState(() => _loading = false);
+  }
 
   String _mlSubLabel(String name) {
     const map = {
@@ -630,6 +758,26 @@ class _ShapDetailState extends State<ShapDetailScreen>
       'n_cycles': 'logged cycles',
     };
     return map[name] ?? '';
+  }
+
+  String _descriptionFor(String name) {
+    const defaults = {
+      'LH/FSH Ratio': 'Elevated LH ratio contributes to hormonal imbalance risk.',
+      'Fasting Insulin': 'Higher insulin levels indicate insulin resistance, a key PMOS driver.',
+      'CycleWithPeakorNot': 'Anovulatory cycles detected — no ovulation peak logged this cycle.',
+      'LengthofCycle': 'Irregular cycle length (oligomenorrhea) confirms irregular cycles.',
+      'Ovarian Volume': 'Enlarged ovaries with multiple follicles detected.',
+      'LengthofLutealPhase': 'Luteal phase computed from cycle length minus estimated ovulation day.',
+      'BMI': 'Your BMI is within a healthy range, lowering overall risk.',
+      'TotalMensesScore': 'Bleeding intensity score derived from daily flow logs.',
+      'Hirsutism Score': 'Modified Ferriman-Gallwey score indicates hair growth level.',
+      'PHQ-4 Score': 'Psychological distress score from daily mood check-ins.',
+      'HbA1c': 'HbA1c reflects average blood glucose over the past 3 months.',
+      'Acne Severity': 'Acne severity logged from evening check-ins.',
+      'CLV': 'Cycle Length Variability — SD of cycle lengths exceeding normal threshold.',
+      'n_cycles': 'Number of logged cycles — more cycles improve model confidence.',
+    };
+    return defaults[name] ?? 'This feature contributes to your overall risk assessment.';
   }
 
   @override
@@ -648,11 +796,16 @@ class _ShapDetailState extends State<ShapDetailScreen>
           Text('Score Breakdown',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('SHAP feature contributions',
+          const Text('SHAP feature contributions',
               style: AppTextStyles.smallText),
         ]),
       ),
-      body: SingleChildScrollView(
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+          : RefreshIndicator(
+              onRefresh: _loadData,
+              child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         child: AnimatedBuilder(
           animation: _bars,
@@ -661,6 +814,20 @@ class _ShapDetailState extends State<ShapDetailScreen>
                     parent: _bars, curve: Curves.easeOutCubic)
                 .value;
             return Column(children: [
+              if (_error != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: AppColors.warningAmber.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
+                  child: Row(children: [
+                    const Icon(Icons.info_outline, size: 14, color: AppColors.warningAmber),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_error!, style: AppTextStyles.smallText)),
+                  ]),
+                ),
               // Cycle variables info banner
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
@@ -671,9 +838,9 @@ class _ShapDetailState extends State<ShapDetailScreen>
                   border: Border.all(
                       color: AppColors.primary.withOpacity(0.15)),
                 ),
-                child: Row(
+                child: const Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: const [
+                    children: [
                   Icon(Icons.info_outline,
                       size: 13, color: AppColors.primary),
                   SizedBox(width: 8),
@@ -785,7 +952,7 @@ class _ShapDetailState extends State<ShapDetailScreen>
                                         : AppColors.riskLow)),
                           ),
                           const SizedBox(height: 8),
-                          Text(_descriptions[item.name] ?? '',
+                          Text(_descriptionFor(item.name),
                               style: AppTextStyles.cardSubtitle),
                         ]),
                   )),
@@ -796,12 +963,12 @@ class _ShapDetailState extends State<ShapDetailScreen>
                   decoration: BoxDecoration(
                       color: const Color(0xFFF5F5F5),
                       borderRadius: BorderRadius.circular(10)),
-                  child: Row(
+                  child: const Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.info_outline,
+                        Icon(Icons.info_outline,
                             size: 14, color: AppColors.textMedium),
-                        const SizedBox(width: 8),
+                        SizedBox(width: 8),
                         Expanded(
                             child: Text(
                                 'SHAP values show how each feature pushes the score up or down from a baseline. Larger bars = stronger contribution. Week-over-week changes highlight what shifted since your last assessment.',
@@ -811,6 +978,7 @@ class _ShapDetailState extends State<ShapDetailScreen>
             ]);
           },
         ),
+      ),
       ),
     );
   }
@@ -835,7 +1003,7 @@ class TriageNoLabsScreen extends StatelessWidget {
           Text('Symptom-Based Assessment',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('Fallback mode', style: AppTextStyles.smallText),
+          const Text('Fallback mode', style: AppTextStyles.smallText),
         ]),
       ),
       body: SingleChildScrollView(
@@ -862,7 +1030,7 @@ class TriageNoLabsScreen extends StatelessWidget {
                     style:
                         AppTextStyles.cardTitle.copyWith(fontSize: 14)),
                 const SizedBox(height: 4),
-                Text(
+                const Text(
                     'Clinical lab results are not yet available. Add lab results to improve accuracy.',
                     style: AppTextStyles.cardSubtitle),
               ])),
@@ -924,7 +1092,7 @@ class _ReferralMainScreen extends StatelessWidget {
           Text('Clinical Referral',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('Specialist recommendation', style: AppTextStyles.smallText),
+          const Text('Specialist recommendation', style: AppTextStyles.smallText),
         ]),
       ),
       body: SingleChildScrollView(
@@ -976,14 +1144,14 @@ class _ReferralMainScreen extends StatelessWidget {
                     style:
                         AppTextStyles.cardTitle.copyWith(fontSize: 15)),
                 const SizedBox(height: 2),
-                Text('Recommend consultation within 2 weeks',
+                const Text('Recommend consultation within 2 weeks',
                     style: AppTextStyles.cardSubtitle),
               ])),
             ]),
           ),
 
           const SizedBox(height: 20),
-          _CRSectionLabel('RECOMMENDED SPECIALIST'),
+          const _CRSectionLabel('RECOMMENDED SPECIALIST'),
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(16),
@@ -1011,7 +1179,7 @@ class _ReferralMainScreen extends StatelessWidget {
                   Text('Reproductive Endocrinologist',
                       style:
                           AppTextStyles.cardTitle.copyWith(fontSize: 15)),
-                  Text('Based on your clinical profile',
+                  const Text('Based on your clinical profile',
                       style: AppTextStyles.cardSubtitle),
                 ])),
               ]),
@@ -1022,21 +1190,21 @@ class _ReferralMainScreen extends StatelessWidget {
                       color: AppColors.background,
                       borderRadius: BorderRadius.circular(10)),
                   child: Text(
-                      'Elevated androgen levels and irregular cycles suggest PCOS requiring specialist evaluation',
+                      'Elevated androgen levels and irregular cycles suggest PMOS requiring specialist evaluation',
                       style: AppTextStyles.cardSubtitle
                           .copyWith(color: AppColors.textDark, fontSize: 13))),
             ]),
           ),
 
           const SizedBox(height: 20),
-          _CRSectionLabel('KEY CLINICAL FINDINGS'),
+          const _CRSectionLabel('KEY CLINICAL FINDINGS'),
           const SizedBox(height: 10),
           Container(
             decoration: BoxDecoration(
                 color: AppColors.surfaceWhite,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: AppColors.cardBorder)),
-            child: Column(children: [
+            child: const Column(children: [
               Row(children: [
                 Expanded(
                     child: _FindingCell(
@@ -1090,7 +1258,7 @@ class _ReferralMainScreen extends StatelessWidget {
           ),
 
           const SizedBox(height: 20),
-          _CRSectionLabel('RECOMMENDED EVALUATIONS'),
+          const _CRSectionLabel('RECOMMENDED EVALUATIONS'),
           const SizedBox(height: 10),
           Container(
             decoration: BoxDecoration(
@@ -1108,9 +1276,9 @@ class _ReferralMainScreen extends StatelessWidget {
           ),
 
           const SizedBox(height: 20),
-          _CRSectionLabel('NEARBY SPECIALISTS'),
+          const _CRSectionLabel('NEARBY SPECIALISTS'),
           const SizedBox(height: 10),
-          _DoctorCard(
+          const _DoctorCard(
             name: 'Dr. Sarah Chen, MD',
             specialty: 'Reproductive Endocrinology',
             clinic: 'Women\'s Health Specialists',
@@ -1120,9 +1288,9 @@ class _ReferralMainScreen extends StatelessWidget {
             phone: '(555) 123-4567',
           ),
           const SizedBox(height: 10),
-          _DoctorCard(
+          const _DoctorCard(
             name: 'Dr. Michael Torres, MD',
-            specialty: 'OB/GYN, PCOS Specialist',
+            specialty: 'OB/GYN, PMOS Specialist',
             clinic: 'Metro Women\'s Care',
             address: '456 Healthcare Blvd, Floor 2',
             nextAvail: 'Next available: March 18, 2024',
@@ -1143,12 +1311,12 @@ class _ReferralMainScreen extends StatelessWidget {
                   decoration: BoxDecoration(
                       border: Border.all(color: AppColors.primary),
                       borderRadius: BorderRadius.circular(12)),
-                  child: Row(
+                  child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                    const Icon(Icons.description_outlined,
+                    Icon(Icons.description_outlined,
                         size: 16, color: AppColors.primary),
-                    const SizedBox(width: 8),
+                    SizedBox(width: 8),
                     Text('View Summary', style: AppTextStyles.linkText),
                   ]),
                 ),
@@ -1189,12 +1357,12 @@ class _ReferralMainScreen extends StatelessWidget {
             decoration: BoxDecoration(
                 color: const Color(0xFFF5F5F5),
                 borderRadius: BorderRadius.circular(8)),
-            child: Row(
+            child: const Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-              const Icon(Icons.shield_outlined,
+              Icon(Icons.shield_outlined,
                   size: 14, color: AppColors.textMedium),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Expanded(
                   child: Text(
                       'This referral recommendation is based on AI analysis and should be discussed with your healthcare provider.',
@@ -1219,6 +1387,18 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
   bool _riskOpen = true;
   bool _clinicalOpen = false;
   bool _referralOpen = false;
+  String? _userSex;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSex();
+  }
+
+  Future<void> _loadSex() async {
+    final sex = (await SharedPreferences.getInstance()).getString('user_sex');
+    if (mounted) setState(() => _userSex = sex);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1236,7 +1416,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
           Text('Clinical Summary',
               style: AppTextStyles.cardTitle
                   .copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
-          Text('PDF Preview', style: AppTextStyles.smallText),
+          const Text('PDF Preview', style: AppTextStyles.smallText),
         ]),
         actions: [
           Padding(
@@ -1282,18 +1462,18 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                  Text('AI-MSHM Clinical Report',
+                  Text('AIM-HER Health Clinical Report',
                       style:
                           AppTextStyles.cardTitle.copyWith(fontSize: 16)),
                   const SizedBox(height: 2),
-                  Text('PCOS Risk Assessment Summary',
+                  Text('${_userSex == 'male' ? 'MAMH (Metabolic Associated Men Hypogonadism)' : 'PMOS'} Risk Assessment Summary',
                       style: AppTextStyles.cardSubtitle),
                 ])),
                 const SizedBox(width: 8),
-                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                const Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   Text('Generated: March 10, 2024',
                       style: AppTextStyles.smallText),
-                  const SizedBox(height: 2),
+                  SizedBox(height: 2),
                   Text('ID: PT-2024-0892',
                       style: AppTextStyles.smallText),
                 ]),
@@ -1301,7 +1481,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
               const SizedBox(height: 14),
               const Divider(height: 1, color: Color(0xFFF2F4F7)),
               const SizedBox(height: 14),
-              Row(children: [
+              const Row(children: [
                 Flexible(
                     child: _SummaryInfoCell(
                         icon: Icons.person_outline,
@@ -1329,7 +1509,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                 Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Text('Current Risk Score',
+                  const Text('Current Risk Score',
                       style: AppTextStyles.cardSubtitle),
                   const SizedBox(height: 4),
                   Row(
@@ -1345,22 +1525,22 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                         decoration: BoxDecoration(
                             color: AppColors.riskHigh.withOpacity(0.12),
                             borderRadius: BorderRadius.circular(20)),
-                        child: Text('High Risk',
+                        child: const Text('High Risk',
                             style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: AppColors.riskHigh))),
                   ]),
                 ]),
-                Column(
+                const Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                   Text('vs Previous', style: AppTextStyles.smallText),
-                  const SizedBox(height: 4),
+                  SizedBox(height: 4),
                   Row(children: [
                     Icon(Icons.north_east,
                         size: 14, color: AppColors.riskHigh),
-                    const SizedBox(width: 4),
+                    SizedBox(width: 4),
                     Text('+0.16',
                         style: TextStyle(
                             fontSize: 18,
@@ -1370,53 +1550,53 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                 ]),
               ]),
               const SizedBox(height: 12),
-              Row(children: [
-                const Icon(Icons.shield_outlined,
+              const Row(children: [
+                Icon(Icons.shield_outlined,
                     size: 14, color: AppColors.textMedium),
-                const SizedBox(width: 6),
+                SizedBox(width: 6),
                 Text('Model confidence: 89%',
                     style: AppTextStyles.cardSubtitle),
               ]),
               const SizedBox(height: 16),
-              _CRSectionLabel('Risk Drivers (SHAP Analysis)'),
+              const _CRSectionLabel('Risk Drivers (SHAP Analysis)'),
               const SizedBox(height: 12),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'LH/FSH Ratio',
                   value: '2.8',
                   shap: '+0.14',
                   fill: 1.0,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'Fasting Insulin',
                   value: '18 mIU/L',
                   shap: '+0.11',
                   fill: 0.78,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'CycleWithPeakorNot',
                   value: 'No peak',
                   shap: '+0.10',
                   fill: 0.71,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'LengthofCycle',
                   value: '45 days',
                   shap: '+0.09',
                   fill: 0.64,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'Ovarian Volume',
                   value: '12.4 mL',
                   shap: '+0.07',
                   fill: 0.50,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'CLV',
                   value: '±8.2 days',
                   shap: '+0.04',
                   fill: 0.29,
                   color: AppColors.riskHigh),
-              _SummaryShapBar(
+              const _SummaryShapBar(
                   label: 'BMI',
                   value: '22.8',
                   shap: '-0.04',
@@ -1432,113 +1612,113 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
             isOpen: _clinicalOpen,
             onToggle: () =>
                 setState(() => _clinicalOpen = !_clinicalOpen),
-            child: Column(
+            child: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
               _CRSectionLabel('HORMONES'),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'LH',
                         value: '14.2 mIU/mL',
                         flag: 'HIGH')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(label: 'FSH', value: '5.1 mIU/mL')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'Total Testosterone',
                         value: '68 ng/dL',
                         flag: 'HIGH')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(
                         label: 'Free Testosterone',
                         value: '48 pg/mL',
                         flag: 'HIGH')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child:
                         _LabCell(label: 'DHEA-S', value: '320 μg/dL')),
-                const Flexible(child: SizedBox.shrink()),
+                Flexible(child: SizedBox.shrink()),
               ]),
-              const SizedBox(height: 16),
+              SizedBox(height: 16),
               _CRSectionLabel('METABOLIC'),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'Fasting Glucose', value: '98 mg/dL')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(
                         label: 'Fasting Insulin',
                         value: '18 mIU/L',
                         flag: 'HIGH')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'HOMA-IR',
                         value: '4.4',
                         flag: 'HIGH')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(label: 'HbA1c', value: '5.4%')),
               ]),
-              const SizedBox(height: 16),
+              SizedBox(height: 16),
 
               // ── CYCLE VARIABLES SECTION ────────────────────────────
               _CRSectionLabel('CYCLE VARIABLES'),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'LengthofCycle',
                         value: '45 days',
                         flag: 'HIGH')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(
                         label: 'LengthofMenses', value: '6 days')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'LengthofLutealPhase', value: '11 days')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(
                         label: 'TotalDaysofFertility', value: '5 days')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'CycleWithPeakorNot',
                         value: 'No peak',
                         flag: 'ANOV')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child: _LabCell(
                         label: 'CLV (variability)',
                         value: '±8.2 SD',
                         flag: 'HIGH')),
               ]),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               Row(children: [
                 Flexible(
                     child: _LabCell(
                         label: 'TotalMensesScore', value: '2.4 / 3')),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Flexible(
                     child:
                         _LabCell(label: 'n_cycles', value: '4 logged')),
@@ -1562,7 +1742,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
               child: const Text(
                 'CLINICAL REFERRAL REQUEST\n\n'
                 'Patient: Sarah Johnson\nDOB: March 15, 1996\nMRN: PT-2024-0892\n\n'
-                'Referring Diagnosis: Suspected Polycystic Ovary Syndrome (PCOS)\n\n'
+                'Referring Diagnosis: Suspected Polycystic Ovary Syndrome (PMOS)\n\n'
                 'Clinical Indication:\nPatient presents with irregular menstrual cycles '
                 '(LengthofCycle: 45+ days), anovulatory cycles '
                 '(CycleWithPeakorNot: No peak detected), clinical signs of '
@@ -1730,10 +1910,10 @@ class _FindingCell extends StatelessWidget {
         decoration: BoxDecoration(
             border: Border(
                 right: hasBorderRight
-                    ? BorderSide(color: AppColors.cardBorder)
+                    ? const BorderSide(color: AppColors.cardBorder)
                     : BorderSide.none,
                 bottom: hasBorderBottom
-                    ? BorderSide(color: AppColors.cardBorder)
+                    ? const BorderSide(color: AppColors.cardBorder)
                     : BorderSide.none)),
         child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1785,7 +1965,7 @@ class _EvalItem extends StatelessWidget {
                     shape: BoxShape.circle),
                 child: Center(
                     child: Text('$num',
-                        style: TextStyle(
+                        style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                             color: AppColors.primary)))),
@@ -1997,7 +2177,7 @@ class _LabCell extends StatelessWidget {
                       color: AppColors.warningAmber.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(20)),
                   child: Text(flag!,
-                      style: TextStyle(
+                      style: const TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                           color: AppColors.warningAmber))),

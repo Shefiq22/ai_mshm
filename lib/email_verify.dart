@@ -1,146 +1,95 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
 import 'widgets.dart';
+import 'api_service.dart';
 
 class EmailVerifyScreen extends StatefulWidget {
   const EmailVerifyScreen({super.key});
-
   @override
   State<EmailVerifyScreen> createState() => _EmailVerifyScreenState();
 }
 
 class _EmailVerifyScreenState extends State<EmailVerifyScreen>
     with SingleTickerProviderStateMixin {
-  // ── Animation (mirrors SignupScreen) ──────────────────────────────────
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 600));
-  late final Animation<double> _fade =
-      CurvedAnimation(parent: _c, curve: Curves.easeOut);
-  late final Animation<Offset> _slide = Tween<Offset>(
-    begin: const Offset(0, 0.08),
-    end: Offset.zero,
-  ).animate(CurvedAnimation(parent: _c, curve: Curves.easeOut));
+  late final AnimationController _ac =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
 
-  // ── OTP state ─────────────────────────────────────────────────────────
-  static const int _otpLength = 6;
-  final List<TextEditingController> _controllers =
-      List.generate(_otpLength, (_) => TextEditingController());
-  final List<FocusNode> _focusNodes =
-      List.generate(_otpLength, (_) => FocusNode());
+  String  _email     = '';
+  int     _cooldown  = 60;
+  Timer?  _timer;
 
-  bool _isVerifying = false;
-  bool _hasError = false;
-  int _resendSeconds = 30;
-  bool _canResend = false;
-
-  // Ticker for resend countdown
-  late final _resendNotifier = ValueNotifier<int>(_resendSeconds);
+  bool    _resending  = false;
+  bool    _resentOk   = false;
+  String? _resendError;
 
   @override
   void initState() {
     super.initState();
-    _c.forward();
-    _startResendTimer();
-    // Auto-focus first box
-    WidgetsBinding.instance.addPostFrameCallback(
-        (_) => FocusScope.of(context).requestFocus(_focusNodes[0]));
+    _ac.forward();
+    _startCooldown();
   }
 
-  void _startResendTimer() {
-    _canResend = false;
-    _resendSeconds = 30;
-    _resendNotifier.value = _resendSeconds;
-    Future.doWhile(() async {
-      await Future.delayed(const Duration(seconds: 1));
-      if (!mounted) return false;
-      _resendSeconds--;
-      _resendNotifier.value = _resendSeconds;
-      if (_resendSeconds <= 0) {
-        setState(() => _canResend = true);
-        return false;
-      }
-      return true;
-    });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_email.isEmpty) {
+      final args = ModalRoute.of(context)?.settings.arguments;
+      if (args is String) {
+        _email = args;
+      } else if (args is Map) _email = (args['email'] as String?) ?? '';
+    }
   }
 
   @override
   void dispose() {
-    _c.dispose();
-    for (final c in _controllers) {
-      c.dispose();
-    }
-    for (final f in _focusNodes) {
-      f.dispose();
-    }
-    _resendNotifier.dispose();
+    _ac.dispose();
+    _timer?.cancel();
     super.dispose();
   }
 
-  // ── Helpers ───────────────────────────────────────────────────────────
-
-  String get _otpValue =>
-      _controllers.map((c) => c.text).join();
-
-  bool get _otpComplete => _otpValue.length == _otpLength;
-
-  void _onOtpChanged(int index, String value) {
-    setState(() => _hasError = false);
-
-    if (value.length == 1 && index < _otpLength - 1) {
-      FocusScope.of(context).requestFocus(_focusNodes[index + 1]);
-    } else if (value.isEmpty && index > 0) {
-      FocusScope.of(context).requestFocus(_focusNodes[index - 1]);
-    }
-    setState(() {});
+  void _startCooldown() {
+    _timer?.cancel();
+    setState(() => _cooldown = 60);
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) { t.cancel(); return; }
+      setState(() => _cooldown--);
+      if (_cooldown <= 0) t.cancel();
+    });
   }
 
-  Future<void> _verify() async {
-    if (!_otpComplete) return;
-    setState(() {
-      _isVerifying = true;
-      _hasError = false;
-    });
-
-    // TODO: replace with real verification call
-    await Future.delayed(const Duration(milliseconds: 1200));
-
-    if (!mounted) return;
-
-    // Simulate success — swap condition when wiring real API
-    const bool success = true;
-    if (success) {
-      Navigator.pushNamedAndRemoveUntil(
-          context, AppRoutes.OnboardingFlow, (_) => false);
-    } else {
-      setState(() {
-        _isVerifying = false;
-        _hasError = true;
-      });
-      for (final c in _controllers) {
-        c.clear();
+  Future<void> _resend() async {
+    if (_cooldown > 0 || _resending || _email.isEmpty) return;
+    setState(() { _resending = true; _resendError = null; _resentOk = false; });
+    try {
+      final result = await ApiService.resendVerification(_email);
+      if (!mounted) return;
+      final statusCode = result['_statusCode'] as int? ?? 200;
+      if (statusCode == 429) {
+        setState(() => _resendError = 'Too many attempts. Please wait a few minutes.');
+      } else {
+        setState(() => _resentOk = true);
+        _startCooldown();
       }
-      FocusScope.of(context).requestFocus(_focusNodes[0]);
+    } on TimeoutException {
+      if (mounted) {
+        setState(() =>
+          _resendError = 'Server is starting up — please try again shortly.');
+      }
+    } catch (e) {
+      debugPrint('>>> resend error: $e');
+      if (mounted) {
+        setState(() => _resendError =
+          e.toString().contains('SocketException')
+              ? 'No internet connection.'
+              : 'Something went wrong. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _resending = false);
     }
   }
-
-  void _resend() {
-    if (!_canResend) return;
-    for (final c in _controllers) {
-      c.clear();
-    }
-    FocusScope.of(context).requestFocus(_focusNodes[0]);
-    setState(() {
-      _hasError = false;
-      _canResend = false;
-    });
-    _startResendTimer();
-    // TODO: trigger resend API call
-  }
-
-  // ── Build ─────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -148,110 +97,152 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
       backgroundColor: AppColors.background,
       body: SafeArea(
         child: FadeTransition(
-          opacity: _fade,
-          child: SlideTransition(
-            position: _slide,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 20),
-                  const BackRow(),
-                  const SizedBox(height: 24),
-                  const BrandBadge(),
-                  const SizedBox(height: 14),
-
-                  // ── Header ───────────────────────────────────────────
-                  Text('Verify your email', style: AppTextStyles.screenTitle),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Enter the 6-digit code we sent to your email address.',
-                    style: AppTextStyles.screenSubtitle,
+          opacity: CurvedAnimation(parent: _ac, curve: Curves.easeOut),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 20),
+                const BackRow(),
+                const SizedBox(height: 40),
+                Center(
+                  child: Container(
+                    width: 80, height: 80,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(0.10),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.mark_email_unread_outlined,
+                        size: 38, color: AppColors.primary),
                   ),
-                  const SizedBox(height: 36),
-
-                  // ── OTP boxes ────────────────────────────────────────
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: List.generate(_otpLength, (i) {
-                      return _OtpBox(
-                        controller: _controllers[i],
-                        focusNode: _focusNodes[i],
-                        hasError: _hasError,
-                        onChanged: (v) => _onOtpChanged(i, v),
-                        onBackspace: () {
-                          if (_controllers[i].text.isEmpty && i > 0) {
-                            _controllers[i - 1].clear();
-                            FocusScope.of(context)
-                                .requestFocus(_focusNodes[i - 1]);
-                          }
-                        },
-                      );
-                    }),
+                ),
+                const SizedBox(height: 28),
+                Center(
+                  child: Text('Check Your Email',
+                      style: AppTextStyles.screenTitle.copyWith(fontSize: 22)),
+                ),
+                const SizedBox(height: 12),
+                Center(
+                  child: Text(
+                    _email.isNotEmpty
+                        ? 'We sent a verification link to\n$_email'
+                        : 'We sent a verification link to your email.',
+                    style: AppTextStyles.screenSubtitle.copyWith(height: 1.6),
+                    textAlign: TextAlign.center,
                   ),
-
-                  // ── Error message ─────────────────────────────────────
-                  AnimatedOpacity(
-                    opacity: _hasError ? 1 : 0,
-                    duration: const Duration(milliseconds: 250),
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        'Incorrect code. Please try again.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.riskCritical,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
+                ),
+                const SizedBox(height: 32),
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                        color: AppColors.primary.withOpacity(0.18)),
+                  ),
+                  child: const Column(children: [
+                    _Step('1', 'Open the email from AIM-HER Health in your inbox.'),
+                    SizedBox(height: 14),
+                    _Step('2',
+                        'Tap the verification link — it will open in your browser.'),
+                    SizedBox(height: 14),
+                    _Step('3',
+                        'Once verified on the website, come back here and tap the button below to log in.'),
+                  ]),
+                ),
+                const SizedBox(height: 10),
+                const Center(
+                  child: Text(
+                    'Check your spam/junk folder if you don\'t see it.',
+                    style: AppTextStyles.smallText,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+                const SizedBox(height: 28),
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pushReplacementNamed(
+                        context, AppRoutes.login),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: const Text(
+                      'I\'ve Verified — Go to Login',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15),
                     ),
                   ),
-
-                  const SizedBox(height: 32),
-
-                  // ── Verify button ────────────────────────────────────
-                  PrimaryButton(
-                    label: _isVerifying ? 'Verifying…' : 'Verify Email',
-                    onPressed: (_otpComplete && !_isVerifying) ? _verify : null,
+                ),
+                const SizedBox(height: 28),
+                const Row(children: [
+                  Expanded(child: Divider()),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('Didn\'t get the email?',
+                        style: AppTextStyles.smallText),
                   ),
-
-                  const SizedBox(height: 28),
-
-                  // ── Resend row ───────────────────────────────────────
-                  Center(
-                    child: ValueListenableBuilder<int>(
-                      valueListenable: _resendNotifier,
-                      builder: (_, seconds, __) {
-                        return Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              "Didn't receive the code? ",
-                              style: AppTextStyles.smallText,
-                            ),
-                            GestureDetector(
-                              onTap: _canResend ? _resend : null,
-                              child: Text(
-                                _canResend
-                                    ? 'Resend'
-                                    : 'Resend in ${seconds}s',
-                                style: _canResend
-                                    ? AppTextStyles.linkText
-                                    : AppTextStyles.smallText?.copyWith(
-                                        color: AppColors.textHint,
-                                      ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
+                  Expanded(child: Divider()),
+                ]),
+                const SizedBox(height: 16),
+                if (_resentOk) ...[
+                  const _Banner(
+                    color: AppColors.riskLow,
+                    icon: Icons.check_circle_outline,
+                    message: 'A new verification link has been sent.',
                   ),
-
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 12),
                 ],
-              ),
+                if (_resendError != null) ...[
+                  _Banner(
+                    color: AppColors.riskHigh,
+                    icon: Icons.error_outline,
+                    message: _resendError!,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (_resending)
+                  const Center(child: CircularProgressIndicator())
+                else if (_cooldown > 0)
+                  Center(
+                    child: Text('Resend link in ${_cooldown}s',
+                        style: AppTextStyles.smallText),
+                  )
+                else
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: OutlinedButton(
+                      onPressed: _resend,
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: AppColors.primary),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                      child: const Text('Resend Verification Email',
+                          style: AppTextStyles.linkText),
+                    ),
+                  ),
+                const SizedBox(height: 20),
+                Center(
+                  child: GestureDetector(
+                    onTap: () => Navigator.pushReplacementNamed(
+                        context, AppRoutes.signup),
+                    child: Text(
+                      'Wrong email? Go back to sign up',
+                      style: AppTextStyles.smallText
+                          .copyWith(decoration: TextDecoration.underline),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 36),
+              ],
             ),
           ),
         ),
@@ -260,77 +251,56 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
   }
 }
 
-// ── Single OTP digit box ────────────────────────────────────────────────
-
-class _OtpBox extends StatelessWidget {
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final bool hasError;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onBackspace;
-
-  const _OtpBox({
-    required this.controller,
-    required this.focusNode,
-    required this.hasError,
-    required this.onChanged,
-    required this.onBackspace,
-  });
-
+class _Step extends StatelessWidget {
+  final String number, text;
+  const _Step(this.number, this.text);
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 48,
-      height: 56,
-      child: RawKeyboardListener(
-        focusNode: FocusNode(),
-        onKey: (event) {
-          if (event is RawKeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.backspace &&
-              controller.text.isEmpty) {
-            onBackspace();
-          }
-        },
-        child: TextField(
-          controller: controller,
-          focusNode: focusNode,
-          textAlign: TextAlign.center,
-          keyboardType: TextInputType.number,
-          maxLength: 1,
-          obscureText: false,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textDark,
-          ),
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: InputDecoration(
-            counterText: '',
-            contentPadding: EdgeInsets.zero,
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: hasError
-                    ? AppColors.riskCritical
-                    : controller.text.isNotEmpty
-                        ? AppColors.primary
-                        : AppColors.cardBorder,
-                width: 1.5,
-              ),
+  Widget build(BuildContext context) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 26, height: 26,
+            decoration: const BoxDecoration(
+                color: AppColors.primary, shape: BoxShape.circle),
+            child: Center(
+              child: Text(number,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700)),
             ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: hasError ? AppColors.riskCritical : AppColors.primary,
-                width: 2,
-              ),
-            ),
-            filled: true,
-            fillColor: AppColors.surfaceLight,
           ),
-          onChanged: onChanged,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(text,
+                style: AppTextStyles.cardSubtitle.copyWith(height: 1.5)),
+          ),
+        ],
+      );
+}
+
+class _Banner extends StatelessWidget {
+  final Color color;
+  final IconData icon;
+  final String message;
+  const _Banner(
+      {required this.color, required this.icon, required this.message});
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withOpacity(0.3)),
         ),
-      ),
-    );
-  }
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(message,
+                style: TextStyle(fontSize: 13, color: color, height: 1.5)),
+          ),
+        ]),
+      );
 }

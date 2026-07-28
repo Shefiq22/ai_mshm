@@ -1,34 +1,43 @@
 name: ai_mshm
 description: "A new Flutter project."
 publish_to: 'none'
-
-version: 1.0.0+1
+version: 1.0.2+3
 
 environment:
-    sdk: '>=3.3.3 <4.0.0'
+  sdk: '>=3.3.3 <4.0.0'
+
 dependencies:
   flutter:
     sdk: flutter
-
-  # ── UI & Charts ────────────────────────────────────────────────────────────
   cupertino_icons: ^1.0.8
-  fl_chart: ^0.68.0
-
-  # ── Local storage (HRV history cache, used in checkin.dart) ───────────────
+  fl_chart: ^1.1.0
   shared_preferences: ^2.2.2
-
-  # ── HTTP (for future backend API calls — rPPG, auth, etc.) ────────────────
   http: ^1.1.0
+  flutter_secure_storage: ^10.3.1
+  jwt_decoder: ^2.0.1
+  url_launcher: ^6.1.12
+  camera: ^0.11.1
+  google_mlkit_face_detection: ^0.13.1
+  flutter_local_notifications: ^17.2.3
+  timezone: ^0.9.4
 
-  # ── Camera & ML Kit (rPPG placeholders in checkin.dart & onboard.dart) ────
-  # Uncomment these when you are ready to implement real camera capture:
-  # camera: ^0.10.5
-  # google_mlkit_face_detection: ^0.9.0
+  permission_handler: ^11.3.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/icon.png"
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/icon/
+    - shorebird.yaml
+

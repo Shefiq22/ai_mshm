@@ -1,30 +1,40 @@
+import 'package:ai_mshm/app_notifications.dart' as notifications;
+import 'package:ai_mshm/conversion_list_screen.dart';
+import 'package:ai_mshm/theme.dart';
 import 'package:ai_mshm/notification_provider.dart';
+import 'package:ai_mshm/reset_password.dart';
 import 'package:flutter/material.dart';
+import 'api_service.dart';
 import 'app_theme.dart';
 import 'routes.dart';
 import 'splash.dart';
 import 'welcome.dart';
 import 'login.dart';
 import 'signup.dart';
-import 'auth.dart';              // ForgotPasswordScreen only
-import 'email_verify.dart';      // EmailVerifyScreen (6-digit OTP)
-import 'onboard.dart';           // OnboardingFlow
-import 'onboarding.dart';        // OnboardingWearable, OnboardingRPPG, OnboardingComplete
-import 'dashboard.dart';         // DashboardScreen
-import 'checkin.dart';           // MorningCheckinScreen, EveningCheckinScreen
-import 'cycle.dart';             // CycleCalendarScreen, PeriodLogScreen
-import 'weekly_tools.dart';      // WeeklyToolsScreen, MfgScreen, Phq4Screen,
-                                 // AffectGridScreen, CognitiveLoadScreen, SleepSatisfactionScreen
-import 'clinical_screens.dart';  // LabUploadScreen, UltrasoundUploadScreen, ClinicalStatusScreen
-import 'risk_screens.dart';      // RiskScoreScreen, RiskTrendScreen, ShapDetailScreen, TriageNoLabsScreen
-import 'referral_pdf.dart';      // ReferralScreen, ClinicalPdfScreen
-import 'profile.dart';           // ProfileScreen, NotificationSettingsScreen,
-                                 // ConnectedDevicesScreen, DataPrivacyScreen
-import 'app_notifications.dart'; // NotificationsScreen
+import 'auth.dart';
+import 'email_verify.dart';
+import 'onboard.dart';
+import 'dashboard.dart';
+import 'checkin.dart';
+import 'cycle.dart';
+import 'weekly_tools.dart';
+import 'weekly_tools_results_screen.dart';
+import 'clinical_screens.dart';
+import 'risk_screens.dart';
+import 'referral_pdf.dart';
+import 'profile.dart';
+import 'data_privacy.dart';
+import 'connected_devices.dart';
+import 'phc_settings.dart';
+import 'reminder_service.dart';
+import 'rppg_sensor_screen.dart';
 
 final _notificationsNotifier = NotificationsNotifier();
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ReminderService.init();
+  ApiService.wakeUp();
   runApp(
     NotificationsProvider(
       notifier: _notificationsNotifier,
@@ -39,70 +49,52 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'AI-MSHM',
+      title: 'AIM-HER Health',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       initialRoute: AppRoutes.splash,
       routes: {
-        // ── Splash & Welcome ───────────────────────────────────────────────
-        AppRoutes.splash:            (_) => const SplashScreen(),
-        AppRoutes.welcome:           (_) => const WelcomeScreen(),
+        AppRoutes.splash:                  (_) => const SplashScreen(),
+        AppRoutes.welcome:                 (_) => const WelcomeScreen(),
+        AppRoutes.login:                   (_) => const LoginScreen(),
+        AppRoutes.signup:                  (_) => const SignupScreen(),
+        AppRoutes.forgotPassword:          (_) => const ForgotPasswordScreen(),
+        AppRoutes.emailVerify:             (_) => const EmailVerifyScreen(),
+        AppRoutes.OnboardingFlow:          (_) => const OnboardingFlow(),
+        AppRoutes.dashboard:               (_) => const DashboardScreen(),
+        AppRoutes.morningCheckin:          (_) => const MorningCheckinScreen(),
+        AppRoutes.eveningCheckin:          (_) => const EveningCheckinScreen(),
+        AppRoutes.periodLog:               (_) => const PeriodLogScreen(),
+        AppRoutes.cycleCalendar:           (_) => const CycleCalendarScreen(),
+        AppRoutes.weeklyTools:             (_) => const WeeklyToolsScreen(),
+        AppRoutes.dailyTools:              (_) => const DailyToolsScreen(),
+        AppRoutes.continuousTools:         (_) => const ContinuousToolsScreen(),
+        AppRoutes.moodRiskResults:         (_) => const WeeklyToolsResultsScreen(),
+        AppRoutes.mfgScreen:               (_) => const MfgScreen(),
+        AppRoutes.phq4Screen:              (_) => const Phq4Screen(),
+        AppRoutes.affectGridScreen:        (_) => const AffectGridScreen(),
+        AppRoutes.cognitiveLoadScreen:     (_) => const CognitiveLoadScreen(),
+        AppRoutes.sleepSatisfactionScreen: (_) => const SleepSatisfactionScreen(),
+        AppRoutes.labUpload:               (_) => const LabUploadScreen(),
+        AppRoutes.ultrasoundUpload:        (_) => const UltrasoundUploadScreen(),
+        AppRoutes.clinicalStatus:          (_) => const ClinicalStatusScreen(),
+        AppRoutes.riskScore:               (_) => const RiskScoreScreen(),
+        AppRoutes.riskTrend:               (_) => const RiskTrendScreen(),
+        AppRoutes.shapDetail:              (_) => const ShapDetailScreen(),
+        AppRoutes.triageNoLabs:            (_) => const TriageNoLabsScreen(),
+        AppRoutes.referral:                (_) => const ReferralScreen(),
+        AppRoutes.clinicalPdf:             (_) => const ClinicalPdfScreen(),
+        AppRoutes.profile:                 (_) => const ProfileScreen(),
+        AppRoutes.sensor:                  (_) => const RppgSensorScreen(),
+        AppRoutes.chat:                    (_) => const ConversationsListScreen(),
+        AppRoutes.resetPassword:           (_) => const ResetPasswordScreen(),
+        AppRoutes.phcSettings:             (_) => const PhcSettingsScreen(),
+        AppRoutes.notifications:           (_) => const notifications.InboxNotificationsScreen(),
+        AppRoutes.privacy:                 (_) => const DataPrivacyScreen(),
+        AppRoutes.devices:                 (_) => const ConnectedDevicesScreen(),
 
-        // ── Auth ───────────────────────────────────────────────────────────
-        AppRoutes.login:             (_) => const LoginScreen(),
-        AppRoutes.signup:            (_) => const SignupScreen(),
-        AppRoutes.forgotPassword:    (_) => const ForgotPasswordScreen(),
-        AppRoutes.emailVerify:       (_) => const EmailVerifyScreen(),
-
-        // ── Onboarding ─────────────────────────────────────────────────────
-        AppRoutes.OnboardingFlow:    (_) => const OnboardingFlow(),
-        AppRoutes.onboarding2:       (_) => const OnboardingWearable(),
-        AppRoutes.onboarding5:       (_) => const OnboardingRPPG(),
-        AppRoutes.onboardingDone:    (_) => const OnboardingComplete(),
-
-        // ── Dashboard ──────────────────────────────────────────────────────
-        AppRoutes.dashboard:         (_) => const DashboardScreen(),
-
-        // ── Check-ins (afternoon removed — morning covers 5 am–4:59 pm) ───
-        AppRoutes.morningCheckin:    (_) => const MorningCheckinScreen(),
-        AppRoutes.eveningCheckin:    (_) => const EveningCheckinScreen(),
-
-        // ── Cycle ──────────────────────────────────────────────────────────
-        AppRoutes.periodLog:         (_) => const PeriodLogScreen(),
-        AppRoutes.cycleCalendar:     (_) => const CycleCalendarScreen(),
-
-        // ── Weekly Tools ───────────────────────────────────────────────────
-        AppRoutes.weeklyTools:            (_) => const WeeklyToolsScreen(),
-        AppRoutes.mfgScreen:              (_) => const MfgScreen(),
-        AppRoutes.phq4Screen:             (_) => const Phq4Screen(),
-        AppRoutes.affectGridScreen:       (_) => const AffectGridScreen(),
-        AppRoutes.cognitiveLoadScreen:    (_) => const CognitiveLoadScreen(),
-        AppRoutes.sleepSatisfactionScreen:(_) => const SleepSatisfactionScreen(),
-
-        // ── Clinical ───────────────────────────────────────────────────────
-        AppRoutes.labUpload:         (_) => const LabUploadScreen(),
-        AppRoutes.ultrasoundUpload:  (_) => const UltrasoundUploadScreen(),
-        AppRoutes.clinicalStatus:    (_) => const ClinicalStatusScreen(),
-
-        // ── Risk ───────────────────────────────────────────────────────────
-        AppRoutes.riskScore:         (_) => const RiskScoreScreen(),
-        AppRoutes.riskTrend:         (_) => const RiskTrendScreen(),
-        AppRoutes.shapDetail:        (_) => const ShapDetailScreen(),
-        AppRoutes.triageNoLabs:      (_) => const TriageNoLabsScreen(),
-
-        // ── Referral & PDF ─────────────────────────────────────────────────
-        AppRoutes.referral:          (_) => const ReferralScreen(),
-        AppRoutes.clinicalPdf:       (_) => const ClinicalPdfScreen(),
-
-        // ── Profile ────────────────────────────────────────────────────────
-        AppRoutes.profile:           (_) => const ProfileScreen(),
-
-        // ── Settings ───────────────────────────────────────────────────────
-        AppRoutes.notifications:     (_) => const NotificationsScreen(),
-        AppRoutes.privacy:           (_) => const DataPrivacyScreen(),
-        AppRoutes.devices:           (_) => const ConnectedDevicesScreen(),
-
-        // ── Clinician (stubbed) ────────────────────────────────────────────
+        // ── Stub screens (not yet implemented) ──────────────────────────────
+        AppRoutes.diseasePrediction: (_) => const _StubScreen(title: 'Disease Prediction'),
         AppRoutes.clinicianLogin:    (_) => const _StubScreen(title: 'Clinician Login'),
         AppRoutes.clinicianPanel:    (_) => const _StubScreen(title: 'Clinician Panel'),
         AppRoutes.patientDetail:     (_) => const _StubScreen(title: 'Patient Detail'),
@@ -118,20 +110,18 @@ class _StubScreen extends StatelessWidget {
   const _StubScreen({required this.title});
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-        backgroundColor: const Color(0xFFFFFFFF),
-        foregroundColor: const Color(0xFF1A2B2B),
-        elevation: 0,
-      ),
-      body: Center(
-        child: Text(
-          '$title — coming soon',
-          style: const TextStyle(fontSize: 16, color: Colors.grey),
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: Text(title),
+          backgroundColor: Colors.white,
+          foregroundColor: const Color(0xFF1A2B2B),
+          elevation: 0,
         ),
-      ),
-    );
-  }
+        body: Center(
+          child: Text(
+            '$title — coming soon',
+            style: const TextStyle(fontSize: 16, color: Colors.grey),
+          ),
+        ),
+      );
 }

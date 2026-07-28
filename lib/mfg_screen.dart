@@ -67,7 +67,7 @@ class _MfgScreenState extends State<MfgScreen> {
               Text(_zones[index].description,
                   style: AppTextStyles.cardSubtitle),
               const SizedBox(height: 20),
-              Text('Score (0 = no hair, 4 = dense coverage)',
+              const Text('Score (0 = no hair, 4 = dense coverage)',
                 style: AppTextStyles.inputLabel),
               const SizedBox(height: 12),
               Row(children: List.generate(5, (s) => Expanded(
@@ -123,8 +123,8 @@ class _MfgScreenState extends State<MfgScreen> {
               color: AppColors.textDark),
           onPressed: () => Navigator.pop(context)),
         titleSpacing: 0,
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start,
-          children: const [
+        title: const Column(crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Text('Hirsutism Score', style: TextStyle(
               color: AppColors.textDark, fontSize: 17,
               fontWeight: FontWeight.w700)),
@@ -193,12 +193,12 @@ class _MfgScreenState extends State<MfgScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                     color: AppColors.primary.withOpacity(0.15))),
-              child: Row(
+              child: const Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.info_outline, size: 16,
                       color: AppColors.primary),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Expanded(child: Text(
                     'Rate each body zone from 0 (no terminal hair) to 4 '
                     '(dense/dark coverage). A total score ≥ 8 suggests '
@@ -330,12 +330,12 @@ class _MfgScreenState extends State<MfgScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                     color: AppColors.primary.withOpacity(0.15))),
-              child: Row(
+              child: const Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.info_outline, size: 16,
                       color: AppColors.primary),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Expanded(child: Text(
                     'Rate each body zone from 0 (no terminal hair) to 4 '
                     '(dense/dark coverage). A total score ≥ 8 suggests '
@@ -354,11 +354,11 @@ class _MfgScreenState extends State<MfgScreen> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppColors.cardBorder)),
               child: Column(children: [
-                Text('$_total', style: TextStyle(
+                Text('$_total', style: const TextStyle(
                   fontSize: 56, fontWeight: FontWeight.w800,
                   color: AppColors.textDark, height: 1.0)),
                 const SizedBox(height: 4),
-                Text('out of 36', style: AppTextStyles.cardSubtitle),
+                const Text('out of 36', style: AppTextStyles.cardSubtitle),
                 const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -405,12 +405,12 @@ class _MfgScreenState extends State<MfgScreen> {
               decoration: BoxDecoration(
                 color: const Color(0xFFF5F5F5),
                 borderRadius: BorderRadius.circular(10)),
-              child: Row(
+              child: const Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.info_outline, size: 14,
+                  Icon(Icons.info_outline, size: 14,
                       color: AppColors.textMedium),
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Expanded(child: Text(
                     'SHAP values show how each feature pushes the score '
                     'up or down from a baseline. Larger bars = stronger '
@@ -429,7 +429,7 @@ class _MfgScreenState extends State<MfgScreen> {
               onPressed: () => setState(() => _showResults = false),
               style: OutlinedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                side: BorderSide(color: AppColors.cardBorder),
+                side: const BorderSide(color: AppColors.cardBorder),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12))),
               child: const Text('Edit Scores', style: TextStyle(

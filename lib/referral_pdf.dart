@@ -30,7 +30,7 @@ class _ReferralState extends State<ReferralScreen> {
         backgroundColor: AppColors.surfaceWhite,
         leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new, size: 18),
           onPressed: () => Navigator.pop(context)),
-        title: Text('Clinical Referral', style: AppTextStyles.cardTitle),
+        title: const Text('Clinical Referral', style: AppTextStyles.cardTitle),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -49,24 +49,24 @@ class _ReferralState extends State<ReferralScreen> {
                   decoration: BoxDecoration(color: AppColors.riskModerate.withOpacity(0.15), shape: BoxShape.circle),
                   child: const Icon(Icons.local_hospital_outlined, color: AppColors.riskModerate, size: 24)),
                 const SizedBox(width: 14),
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const RiskBadge(tier: 'High'),
-                  const SizedBox(height: 4),
+                const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  RiskBadge(tier: 'High'),
+                  SizedBox(height: 4),
                   Text('Risk Score: 0.67', style: AppTextStyles.sectionLabel),
                 ]),
               ]),
               const SizedBox(height: 14),
-              Text('Consult a Gynaecologist or Endocrinologist within 2 weeks.',
+              const Text('Consult a Gynaecologist or Endocrinologist within 2 weeks.',
                 style: AppTextStyles.featureTitle),
             ])),
 
           const SizedBox(height: 16),
 
           // Why this referral
-          DashCard(title: 'Why This Referral', child: Padding(
-            padding: const EdgeInsets.only(top: 10),
+          const DashCard(title: 'Why This Referral', child: Padding(
+            padding: EdgeInsets.only(top: 10),
             child: Text(
-              'Your PCOS Risk Score of 0.67 meets the threshold for clinical review. '
+              'Your PMOS Risk Score of 0.67 meets the threshold for clinical review. '
               'Two of three Rotterdam Criteria show positive indicators, and your LH/FSH ratio '
               'exceeds the diagnostic threshold. Early clinical assessment is recommended.',
               style: AppTextStyles.bodyText))),
@@ -74,21 +74,21 @@ class _ReferralState extends State<ReferralScreen> {
           const SizedBox(height: 16),
 
           // Specialists
-          Text('Recommended Specialists', style: AppTextStyles.sectionHeader),
+          const Text('Recommended Specialists', style: AppTextStyles.sectionHeader),
           const SizedBox(height: 10),
-          Row(children: [
+          const Row(children: [
             Expanded(child: _SpecialistCard(title: 'Gynaecologist', icon: Icons.medical_services_outlined)),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             Expanded(child: _SpecialistCard(title: 'Endocrinologist', icon: Icons.science_outlined)),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             Expanded(child: _SpecialistCard(title: 'GP / Primary Care', icon: Icons.person_outline)),
           ]),
 
           const SizedBox(height: 16),
 
           // Evidence summary
-          DashCard(title: 'Evidence Summary', child: Padding(
-            padding: const EdgeInsets.only(top: 10),
+          const DashCard(title: 'Evidence Summary', child: Padding(
+            padding: EdgeInsets.only(top: 10),
             child: Column(children: [
               _EvidenceRow(text: 'LH/FSH Ratio 2.8 (threshold: 2.0)'),
               _EvidenceRow(text: 'Cycle variability ±8.2 days (normal < 5)'),
@@ -136,9 +136,9 @@ class _ReferralState extends State<ReferralScreen> {
               side: const BorderSide(color: AppColors.primary),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               minimumSize: const Size(double.infinity, 50)),
-            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              const Icon(Icons.location_on_outlined, color: AppColors.primary, size: 18),
-              const SizedBox(width: 8),
+            child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.location_on_outlined, color: AppColors.primary, size: 18),
+              SizedBox(width: 8),
               Text('Find a Specialist', style: AppTextStyles.linkText),
             ])),
 
@@ -196,7 +196,7 @@ class _ClinicalPdfState extends State<ClinicalPdfScreen> {
         backgroundColor: AppColors.surfaceWhite,
         leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new, size: 18),
           onPressed: () => Navigator.pop(context)),
-        title: Text('Clinical Summary Report', style: AppTextStyles.cardTitle),
+        title: const Text('Clinical Summary Report', style: AppTextStyles.cardTitle),
         actions: [
           TextButton(onPressed: () {},
             child: Text('Regenerate', style: AppTextStyles.linkText.copyWith(fontSize: 13))),
@@ -224,32 +224,32 @@ class _ClinicalPdfState extends State<ClinicalPdfScreen> {
               boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0,4))]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               // Header
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              const Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('AI-MSHM', style: AppTextStyles.splashBrand),
+                  Text('AIM-HER Health', style: AppTextStyles.splashBrand),
                   Text('Clinical Summary Report', style: AppTextStyles.smallText),
                 ]),
-                const Icon(Icons.shield_outlined, color: AppColors.primary, size: 32),
+                Icon(Icons.shield_outlined, color: AppColors.primary, size: 32),
               ]),
               const Divider(height: 24),
-              _PdfRow(label: 'Patient', value: 'Jane Smith'),
-              _PdfRow(label: 'Date',    value: 'March 12, 2026'),
-              _PdfRow(label: 'Report ID', value: 'RPT-2026-0312-001'),
+              const _PdfRow(label: 'Patient', value: 'Jane Smith'),
+              const _PdfRow(label: 'Date',    value: 'March 12, 2026'),
+              const _PdfRow(label: 'Report ID', value: 'RPT-2026-0312-001'),
               const Divider(height: 24),
 
               // Risk gauge visual
               Row(children: [
-                Container(width: 60, height: 50,
+                SizedBox(width: 60, height: 50,
                   child: CustomPaint(painter: GaugePainter(value: 0.67))),
                 const SizedBox(width: 12),
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('Risk Score: 0.67', style: AppTextStyles.featureTitle),
-                  const RiskBadge(tier: 'Moderate'),
+                  RiskBadge(tier: 'Moderate'),
                 ]),
               ]),
               const Divider(height: 24),
 
-              Text('Top Contributing Factors', style: AppTextStyles.inputLabel),
+              const Text('Top Contributing Factors', style: AppTextStyles.inputLabel),
               const SizedBox(height: 10),
               ...[
                 'LH/FSH Ratio: 2.8 (+18%)',
@@ -266,28 +266,28 @@ class _ClinicalPdfState extends State<ClinicalPdfScreen> {
                 ]))),
 
               const Divider(height: 24),
-              Text('Criterion Flags', style: AppTextStyles.inputLabel),
+              const Text('Criterion Flags', style: AppTextStyles.inputLabel),
               const SizedBox(height: 8),
-              _PdfRow(label: 'Criterion 1 (Oligo/Anovulation)',   value: 'Positive'),
-              _PdfRow(label: 'Criterion 2 (Hyperandrogenism)',     value: 'Positive'),
-              _PdfRow(label: 'Criterion 3 (PCOM)',                 value: 'Positive'),
+              const _PdfRow(label: 'Criterion 1 (Oligo/Anovulation)',   value: 'Positive'),
+              const _PdfRow(label: 'Criterion 2 (Hyperandrogenism)',     value: 'Positive'),
+              const _PdfRow(label: 'Criterion 3 (PCOM)',                 value: 'Positive'),
               const Divider(height: 24),
 
-              Text('Recommended Action', style: AppTextStyles.inputLabel),
+              const Text('Recommended Action', style: AppTextStyles.inputLabel),
               const SizedBox(height: 8),
-              Text('Refer to Gynaecologist or Endocrinologist within 2 weeks for clinical confirmation of PCOS diagnosis.',
+              const Text('Refer to Gynaecologist or Endocrinologist within 2 weeks for clinical confirmation of PMOS diagnosis.',
                 style: AppTextStyles.bodyText),
 
               if (_version == 1) ...[
                 const Divider(height: 24),
-                Text('Full SHAP Table (Clinician)', style: AppTextStyles.inputLabel),
+                const Text('Full SHAP Table (Clinician)', style: AppTextStyles.inputLabel),
                 const SizedBox(height: 8),
                 Text('Full SHAP vector, LSTM temporal features, and inference metadata available in clinician export.',
                   style: AppTextStyles.bodyText.copyWith(color: AppColors.textLight)),
               ],
 
               const Divider(height: 24),
-              Text('AI-MSHM is an assistive tool. This report does not constitute a clinical diagnosis. All findings must be confirmed by a qualified healthcare professional.',
+              Text('AIM-HER Health is an assistive tool. This report does not constitute a clinical diagnosis. All findings must be confirmed by a qualified healthcare professional.',
                 style: AppTextStyles.smallText.copyWith(fontSize: 11, fontStyle: FontStyle.italic)),
             ])),
         )),

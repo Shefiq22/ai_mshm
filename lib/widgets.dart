@@ -71,7 +71,7 @@ class BrandBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text('MSHM', style: AppTextStyles.brandSmall);
+    return const Text('AIM-HER', style: AppTextStyles.brandSmall);
   }
 }
 

@@ -1,425 +1,829 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
+import 'api_service.dart';
 
-// ─────────────────────────────────────────────
-//  PROFILE SCREEN
-// ─────────────────────────────────────────────
-class ProfileScreen extends StatelessWidget {
+// ══════════════════════════════════════════════════════════════════════════════
+// ProfileScreen  (P9)
+//
+// Two notification-related rows that are intentionally DIFFERENT:
+//
+//   ┌─ Dashboard bell (NotificationBadge) ─────────────────────────────────┐
+//   │  → NotificationsScreen (inbox — list of in-app alerts, mark-as-read) │
+//   └──────────────────────────────────────────────────────────────────────┘
+//   ┌─ Profile → Notification Settings ────────────────────────────────────┐
+//   │  → NotificationSettingsScreen (toggles: morning reminder, evening    │
+//   │    reminder, weekly tools reminder, risk alert push)                 │
+//   └──────────────────────────────────────────────────────────────────────┘
+//
+// Health Centre row → PhcSettingsScreen (/settings/health-centre)
+// ══════════════════════════════════════════════════════════════════════════════
+
+class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _loadingProfile = true;
+  String _fullName     = '';
+  String _email        = '';
+  String _role         = 'patient';
+  String? _userSex;
+
+  // PHC / FMC loaded from onboarding profile
+  String _hccName  = '';
+  String _hccLga   = '';
+  String _fmcName  = '';
+  bool   _loadingHcc = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSex();
+    _loadUserProfile();
+    _loadHcc();
+  }
+
+  Future<void> _loadSex() async {
+    final sex = (await SharedPreferences.getInstance()).getString('user_sex');
+    if (mounted) setState(() => _userSex = sex);
+  }
+
+  Future<void> _loadUserProfile() async {
+    try {
+      final result = await ApiService.getMe();
+      if (!mounted) return;
+      if (ApiService.isSuccess(result)) {
+        final data = (result['data'] as Map<String, dynamic>?) ?? {};
+        setState(() {
+          _fullName = (data['full_name'] as String?) ?? '';
+          _email    = (data['email']     as String?) ?? '';
+          _role     = (data['role']      as String?) ?? 'patient';
+        });
+      }
+    } catch (_) {}
+    finally {
+      if (mounted) setState(() => _loadingProfile = false);
+    }
+  }
+
+  Future<void> _loadHcc() async {
+    try {
+      final result = await ApiService.getOnboardingProfile();
+      if (!mounted) return;
+      if (ApiService.isSuccess(result)) {
+        final data = (result['data'] as Map<String, dynamic>?) ?? {};
+        final hcc  = data['registered_hcc_detail'] as Map<String, dynamic>?;
+        final fmc  = data['escalation_fmc_detail']  as Map<String, dynamic>?;
+        setState(() {
+          _hccName = (hcc?['name'] as String?) ?? '';
+          _hccLga  = (hcc?['lga']  as String?) ?? '';
+          _fmcName = (fmc?['name'] as String?) ?? '';
+        });
+      }
+    } catch (_) {}
+    finally {
+      if (mounted) setState(() => _loadingHcc = false);
+    }
+  }
+
+  String get _initials {
+    final parts = _fullName.trim().split(' ');
+    if (parts.length >= 2) {
+      return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    }
+    if (_fullName.trim().isNotEmpty) return _fullName.trim()[0].toUpperCase();
+    return 'U';
+  }
+
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Log out?',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+        content: const Text(
+            'You will need to sign in again to access your health data.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel',
+                style: TextStyle(color: AppColors.textMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.riskHigh,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 20, vertical: 10),
+            ),
+            child: const Text('Log out',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ApiService.logout();
+      if (mounted) {
+        Navigator.of(context).pushNamedAndRemoveUntil(
+            AppRoutes.login, (r) => false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surfaceWhite,
-        elevation: 0,
-        leading: Navigator.canPop(context)
-            ? const BackButton(color: AppColors.textDark)
-            : null,
-        automaticallyImplyLeading: true,
-        title: Text('My Profile', style: AppTextStyles.screenTitle),
-        centerTitle: false,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_outlined, color: AppColors.textDark),
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.privacy),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            // ── User Header ──
-            Container(
-              color: AppColors.surfaceWhite,
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 30,
-                    backgroundColor: AppColors.primary.withOpacity(0.15),
-                    child: const Text(
-                      'SJ',
-                      style: TextStyle(
-                        color: AppColors.primary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 18,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Sarah Johnson', style: AppTextStyles.greetingName),
-                        const SizedBox(height: 2),
-                        Text('sarah.johnson@email.com', style: AppTextStyles.cardSubtitle),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: AppColors.surfaceLight,
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: AppColors.cardBorder),
-                              ),
-                              child: Text('Patient', style: AppTextStyles.smallText),
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                'Member since January 2024',
-                                style: AppTextStyles.smallText,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  OutlinedButton(
-                    onPressed: () {},
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: AppColors.inputBorder),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 8),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: Text('Edit', style: AppTextStyles.inputLabel),
-                  ),
-                ],
-              ),
+      body: Column(children: [
+        // ── Header with avatar ───────────────────────────────────────
+        Container(
+          width: double.infinity,
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [AppColors.gradientStart, AppColors.gradientEnd],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
-
-            const SizedBox(height: 10),
-
-            // ── Demographics ──
-            _sectionLabel('Demographics'),
-            _ProfileCard(
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      _DemoTile(icon: Icons.calendar_today_outlined, label: 'Age', value: '28 years'),
-                      const SizedBox(width: 16),
-                      _DemoTile(icon: Icons.person_outline, label: 'Ethnicity', value: 'White'),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      _DemoTile(icon: Icons.straighten_outlined, label: 'Height', value: '165 cm'),
-                      const SizedBox(width: 16),
-                      _DemoTile(icon: Icons.monitor_weight_outlined, label: 'Weight', value: '62 kg'),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  const Divider(height: 1, color: AppColors.divider),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      const Icon(Icons.show_chart, color: AppColors.primary, size: 16),
-                      const SizedBox(width: 8),
-                      Text('BMI', style: AppTextStyles.cardSubtitle),
-                      const Spacer(),
-                      Text('22.8',
-                          style: AppTextStyles.cardTitle
-                              .copyWith(fontSize: 16, color: AppColors.textDark)),
-                      const SizedBox(width: 8),
-                      Container(
+          ),
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              child: Column(children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Profile',
+                        style: TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.w700,
+                            color: Colors.white)),
+                    GestureDetector(
+                      onTap: () => Navigator.pushNamed(
+                          context, AppRoutes.notifications),
+                      child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 3),
+                            horizontal: 12, vertical: 6),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE8F5E9),
+                          color: Colors.white.withOpacity(0.15),
                           borderRadius: BorderRadius.circular(20),
                         ),
-                        child: Text('Normal',
-                            style: AppTextStyles.smallText.copyWith(
-                                color: const Color(0xFF2E7D32),
-                                fontWeight: FontWeight.w700)),
+                        child: const Row(children: [
+                          Icon(Icons.notifications_outlined,
+                              color: Colors.white, size: 16),
+                          SizedBox(width: 4),
+                          Text('Inbox',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500)),
+                        ]),
                       ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // ── Wearable Connections ──
-            _sectionLabel('Wearable Connections'),
-            _ProfileCard(
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: AppColors.textDark,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(Icons.watch_outlined,
-                            color: AppColors.primary, size: 20),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Apple Watch',
-                                style: AppTextStyles.activityTitle
-                                    .copyWith(fontSize: 14)),
-                            const SizedBox(height: 2),
-                            Text('Last synced 2 hours ago',
-                                style: AppTextStyles.smallText),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFF2ECC71),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: () =>
-                        Navigator.pushNamed(context, AppRoutes.devices),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(double.infinity, 44),
-                      side: const BorderSide(color: AppColors.inputBorder),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
                     ),
-                    child: Text('Manage Devices',
-                        style: AppTextStyles.inputLabel),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                // Avatar
+                Container(
+                  width: 72, height: 72,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.25),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: Colors.white.withOpacity(0.5), width: 2),
                   ),
-                ],
-              ),
+                  child: Center(
+                    child: _loadingProfile
+                        ? const SizedBox(
+                            width: 24, height: 24,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : Text(_initials,
+                            style: const TextStyle(
+                                fontSize: 26, fontWeight: FontWeight.w700,
+                                color: Colors.white)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (_fullName.isNotEmpty)
+                  Text(_fullName,
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w700,
+                          color: Colors.white)),
+                if (_email.isNotEmpty)
+                  Text(_email,
+                      style: const TextStyle(
+                          fontSize: 13, color: Colors.white70)),
+                if (_userSex != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(_userSex == 'male' ? 'Male' : 'Female',
+                        style: const TextStyle(
+                            fontSize: 12, color: Colors.white60)),
+                  ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    _role == 'patient' ? 'Patient' : _role,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ]),
             ),
+          ),
+        ),
 
-            const SizedBox(height: 10),
+        // ── Scrollable sections ──────────────────────────────────────
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(children: [
 
-            // ── Data Completeness ──
-            _sectionLabel('Data Completeness Overview'),
-            _ProfileCard(
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 90,
-                    height: 90,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        SizedBox(
-                          width: 90,
-                          height: 90,
-                          child: CircularProgressIndicator(
-                            value: 0.78,
-                            strokeWidth: 9,
-                            backgroundColor:
-                                AppColors.primary.withOpacity(0.15),
-                            valueColor: const AlwaysStoppedAnimation<Color>(
-                                AppColors.primary),
-                          ),
-                        ),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('78%',
-                                style: AppTextStyles.cardTitle
-                                    .copyWith(fontSize: 18)),
-                            Text('Complete',
-                                style: AppTextStyles.smallText
-                                    .copyWith(fontSize: 10)),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      children: const [
-                        _CompletionRow(
-                            label: 'Profile Info',
-                            value: 1.0,
-                            color: Color(0xFF2ECC71)),
-                        SizedBox(height: 8),
-                        _CompletionRow(
-                            label: 'Clinical Data',
-                            value: 0.65,
-                            color: AppColors.primary),
-                        SizedBox(height: 8),
-                        _CompletionRow(
-                            label: 'Wearable Sync',
-                            value: 0.82,
-                            color: Color(0xFF3A7BD5)),
-                        SizedBox(height: 8),
-                        _CompletionRow(
-                            label: 'Check-ins',
-                            value: 0.64,
-                            color: Color(0xFFF5A623)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+              // ── Health Centre summary ──────────────────────────────
+              if (!_loadingHcc && (_hccName.isNotEmpty || _fmcName.isNotEmpty))
+                _buildHccSummaryCard(),
+              if (!_loadingHcc && (_hccName.isNotEmpty || _fmcName.isNotEmpty))
+                const SizedBox(height: 16),
 
-            const SizedBox(height: 10),
-
-            // ── Settings Menu ──
-            _ProfileCard(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
+              // ── Account section ────────────────────────────────────
+              _buildSection(
+                title: 'Account',
+                rows: [
                   _SettingsRow(
-                    icon: Icons.notifications_outlined,
-                    label: 'Notification Settings',
-                    subtitle: 'Check-in reminders & alerts',
+                    icon: Icons.person_outline,
+                    iconBg: const Color(0xFFE8F4FD),
+                    iconColor: const Color(0xFF1565C0),
+                    label: 'Edit Profile',
+                    subtitle: _fullName.isNotEmpty ? _fullName : null,
+                    onTap: () => _showEditProfile(),
+                  ),
+                  const Divider(height: 1, color: AppColors.divider,
+                      indent: 60),
+                  _SettingsRow(
+                    icon: Icons.lock_outline,
+                    iconBg: const Color(0xFFF3E5F5),
+                    iconColor: const Color(0xFF7B1FA2),
+                    label: 'Change Password',
+                    onTap: () => _showChangePassword(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // ── Health Data section ────────────────────────────────
+              _buildSection(
+                title: 'Health Data',
+                rows: [
+                  _SettingsRow(
+                    icon: Icons.local_hospital_outlined,
+                    iconBg: const Color(0xFFE8F5E9),
+                    iconColor: AppColors.riskLow,
+                    label: 'Health Centre',
+                    subtitle: _hccName.isNotEmpty
+                        ? _hccName
+                        : 'Not set — tap to find your PHC',
+                    subtitleColor: _hccName.isEmpty
+                        ? AppColors.warningAmber
+                        : null,
                     onTap: () => Navigator.pushNamed(
-                        context, AppRoutes.notifications),
+                        context, AppRoutes.phcSettings),
                   ),
-                  const Divider(
-                      height: 1, indent: 56, color: AppColors.divider),
+                  const Divider(height: 1, color: AppColors.divider,
+                      indent: 60),
+                  if (_userSex != 'male')
+                    _SettingsRow(
+                      icon: Icons.calendar_today_outlined,
+                      iconBg: const Color(0xFFF3E5F5),
+                      iconColor: const Color(0xFF9C27B0),
+                      label: 'Cycle History',
+                      onTap: () => Navigator.pushNamed(
+                          context, AppRoutes.cycleCalendar),
+                    ),
+                  if (_userSex != 'male')
+                    const Divider(height: 1, color: AppColors.divider,
+                        indent: 60),
                   _SettingsRow(
-                    icon: Icons.watch_outlined,
+                    icon: Icons.science_outlined,
+                    iconBg: const Color(0xFFE3F2FD),
+                    iconColor: const Color(0xFF1565C0),
+                    label: 'Lab Uploads',
+                    onTap: () => Navigator.pushNamed(
+                        context, AppRoutes.labUpload),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // ── Preferences section ────────────────────────────────
+              _buildSection(
+                title: 'Preferences',
+                rows: [
+                  // ← This is the SETTINGS row — toggles, NOT the inbox
+                  _SettingsRow(
+                    icon: Icons.notifications_active_outlined,
+                    iconBg: const Color(0xFFFFF8E1),
+                    iconColor: AppColors.warningAmber,
+                    label: 'Notification Settings',
+                    subtitle: 'Reminders & alert preferences',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) =>
+                              const NotificationSettingsScreen()),
+                    ),
+                  ),
+                  const Divider(height: 1, color: AppColors.divider,
+                      indent: 60),
+                  _SettingsRow(
+                    icon: Icons.privacy_tip_outlined,
+                    iconBg: const Color(0xFFE8F5E9),
+                    iconColor: AppColors.riskLow,
+                    label: 'Privacy & Data',
+                    onTap: () => Navigator.pushNamed(
+                        context, AppRoutes.privacy),
+                  ),
+                  const Divider(height: 1, color: AppColors.divider,
+                      indent: 60),
+                  _SettingsRow(
+                    icon: Icons.devices_outlined,
+                    iconBg: const Color(0xFFE3F2FD),
+                    iconColor: const Color(0xFF1976D2),
                     label: 'Connected Devices',
-                    subtitle: 'Manage wearable integrations',
-                    onTap: () =>
-                        Navigator.pushNamed(context, AppRoutes.devices),
+                    onTap: () => Navigator.pushNamed(
+                        context, AppRoutes.devices),
                   ),
-                  const Divider(
-                      height: 1, indent: 56, color: AppColors.divider),
-                  _SettingsRow(
-                    icon: Icons.shield_outlined,
-                    label: 'Data & Privacy',
-                    subtitle: 'Manage your data and consent',
-                    onTap: () =>
-                        Navigator.pushNamed(context, AppRoutes.privacy),
-                  ),
-                  const Divider(
-                      height: 1, indent: 56, color: AppColors.divider),
-                  _SettingsRow(
-                    icon: Icons.description_outlined,
-                    label: 'Export Reports',
-                    subtitle: 'Download your health summary',
-                    onTap: () =>
-                        Navigator.pushNamed(context, AppRoutes.clinicalPdf),
-                  ),
-                  const Divider(
-                      height: 1, indent: 56, color: AppColors.divider),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // ── Support section ────────────────────────────────────
+              _buildSection(
+                title: 'Support',
+                rows: [
                   _SettingsRow(
                     icon: Icons.help_outline,
-                    label: 'Help & Support',
-                    subtitle: 'FAQs and contact support',
+                    iconBg: const Color(0xFFF5F5F5),
+                    iconColor: AppColors.textMedium,
+                    label: 'Help & FAQ',
+                    onTap: () {},
+                  ),
+                  const Divider(height: 1, color: AppColors.divider,
+                      indent: 60),
+                  _SettingsRow(
+                    icon: Icons.feedback_outlined,
+                    iconBg: const Color(0xFFF5F5F5),
+                    iconColor: AppColors.textMedium,
+                    label: 'Send Feedback',
                     onTap: () {},
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 16),
 
-            const SizedBox(height: 10),
-
-            // ── Logout ──
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: GestureDetector(
-                onTap: () => showDialog(
-                  context: context,
-                  builder: (_) => AlertDialog(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16)),
-                    title: const Text('Log Out'),
-                    content:
-                        const Text('Are you sure you want to log out?'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Cancel'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pushReplacementNamed(
-                            context, AppRoutes.login),
-                        child: Text('Log Out',
-                            style: TextStyle(color: AppColors.riskHigh)),
-                      ),
-                    ],
-                  ),
-                ),
+              // ── Log out ────────────────────────────────────────────
+              GestureDetector(
+                onTap: _confirmLogout,
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   decoration: BoxDecoration(
-                    color: AppColors.surfaceWhite,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.cardBorder),
+                    color: AppColors.riskHigh.withOpacity(0.06),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: AppColors.riskHigh.withOpacity(0.2)),
                   ),
-                  child: Row(
+                  child: const Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.logout, color: AppColors.riskHigh, size: 18),
-                      const SizedBox(width: 8),
+                      Icon(Icons.logout, size: 18,
+                          color: AppColors.riskHigh),
+                      SizedBox(width: 8),
                       Text('Log Out',
-                          style: AppTextStyles.featureTitle
-                              .copyWith(color: AppColors.riskHigh)),
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.riskHigh)),
                     ],
                   ),
                 ),
               ),
-            ),
-
-            const SizedBox(height: 16),
-            Text('AI-MSHM v1.0.0', style: AppTextStyles.smallText),
-            const SizedBox(height: 80),
-          ],
+              const SizedBox(height: 24),
+            ]),
+          ),
         ),
-      ),
+
+        // ── Bottom nav ───────────────────────────────────────────────
+        _BottomNav(context),
+      ]),
     );
   }
 
-  Widget _sectionLabel(String text) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textLight,
-            letterSpacing: 0.8,
+  // ── Health centre summary card ─────────────────────────────────────────────
+  Widget _buildHccSummaryCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceWhite,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('HEALTH CENTRE',
+            style: TextStyle(
+                fontSize: 11, fontWeight: FontWeight.w700,
+                color: AppColors.textLight, letterSpacing: 0.8)),
+        const SizedBox(height: 10),
+        if (_hccName.isNotEmpty)
+          _HccRow(
+            icon: Icons.local_hospital_outlined,
+            label: 'Your PHC',
+            value: '$_hccName${_hccLga.isNotEmpty ? ' · $_hccLga' : ''}',
+            color: AppColors.riskLow,
+          ),
+        if (_hccName.isNotEmpty && _fmcName.isNotEmpty)
+          const SizedBox(height: 8),
+        if (_fmcName.isNotEmpty)
+          _HccRow(
+            icon: Icons.account_balance_outlined,
+            label: 'Specialist Centre',
+            value: _fmcName,
+            color: AppColors.primary,
+          ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: () =>
+              Navigator.pushNamed(context, AppRoutes.phcSettings),
+          child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            Text('Manage health centre',
+                style: AppTextStyles.linkText.copyWith(fontSize: 12)),
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_right,
+                size: 14, color: AppColors.primary),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildSection(
+      {required String title, required List<Widget> rows}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surfaceWhite,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          child: Text(title.toUpperCase(),
+              style: const TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w700,
+                  color: AppColors.textLight, letterSpacing: 0.8)),
+        ),
+        ...rows,
+        const SizedBox(height: 4),
+      ]),
+    );
+  }
+
+  // ── Edit Profile sheet ─────────────────────────────────────────────────────
+  void _showEditProfile() {
+    final ctrl = TextEditingController(text: _fullName);
+    bool saving = false;
+    String? error;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: EdgeInsets.fromLTRB(
+              24, 20, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40, height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.cardBorder,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text('Edit Profile',
+                  style: TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w700,
+                      color: AppColors.textDark)),
+              const SizedBox(height: 20),
+              const Text('Full Name', style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w500,
+                  color: AppColors.textMedium)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: ctrl,
+                style: AppTextStyles.inputText,
+                decoration: const InputDecoration(
+                    hintText: 'Your full name'),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 8),
+                Text(error!,
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.riskHigh)),
+              ],
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          setModal(() => saving = true);
+                          try {
+                            final result = await ApiService.updateProfile(
+                                fullName: ctrl.text.trim());
+                            if (!context.mounted) return;
+                            if (ApiService.isSuccess(result)) {
+                              setState(() =>
+                                  _fullName = ctrl.text.trim());
+                              Navigator.pop(ctx);
+                            } else {
+                              setModal(() {
+                                error = (result['message'] as String?) ??
+                                    'Could not save.';
+                                saving = false;
+                              });
+                            }
+                          } catch (_) {
+                            setModal(() {
+                              error = 'Network error. Please try again.';
+                              saving = false;
+                            });
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: saving
+                      ? const SizedBox(
+                          width: 18, height: 18,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Text('Save Changes',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15)),
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
+
+  // ── Change Password sheet ──────────────────────────────────────────────────
+  void _showChangePassword() {
+    final oldCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    bool saving = false;
+    String? error;
+    bool success = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: EdgeInsets.fromLTRB(
+              24, 20, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                    width: 40, height: 4,
+                    decoration: BoxDecoration(
+                        color: AppColors.cardBorder,
+                        borderRadius: BorderRadius.circular(2))),
+              ),
+              const SizedBox(height: 16),
+              const Text('Change Password',
+                  style: TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w700,
+                      color: AppColors.textDark)),
+              const SizedBox(height: 20),
+              if (success) ...[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.riskLow.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                        color: AppColors.riskLow.withOpacity(0.3)),
+                  ),
+                  child: const Row(children: [
+                    Icon(Icons.check_circle_outline,
+                        size: 16, color: AppColors.riskLow),
+                    SizedBox(width: 8),
+                    Text('Password changed successfully.',
+                        style: TextStyle(fontSize: 13)),
+                  ]),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        padding:
+                            const EdgeInsets.symmetric(vertical: 14)),
+                    child: const Text('Done',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ] else ...[
+                const Text('Current Password',
+                    style: TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w500,
+                        color: AppColors.textMedium)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: oldCtrl,
+                  obscureText: true,
+                  style: AppTextStyles.inputText,
+                  decoration: const InputDecoration(
+                      hintText: '••••••••'),
+                ),
+                const SizedBox(height: 14),
+                const Text('New Password',
+                    style: TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w500,
+                        color: AppColors.textMedium)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: newCtrl,
+                  obscureText: true,
+                  style: AppTextStyles.inputText,
+                  decoration: const InputDecoration(
+                      hintText: 'Minimum 8 characters'),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!,
+                      style: const TextStyle(
+                          fontSize: 12, color: AppColors.riskHigh)),
+                ],
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            if (newCtrl.text.trim().length < 8) {
+                              setModal(() =>
+                                  error = 'Password must be at least 8 characters.');
+                              return;
+                            }
+                            setModal(() => saving = true);
+                            try {
+                              final result =
+                                  await ApiService.changePassword(
+                                oldPassword: oldCtrl.text,
+                                newPassword: newCtrl.text.trim(),
+                              );
+                              if (!context.mounted) return;
+                              if (ApiService.isSuccess(result)) {
+                                setModal(() {
+                                  success = true;
+                                  saving  = false;
+                                });
+                              } else {
+                                setModal(() {
+                                  error = (result['message'] as String?) ??
+                                      'Could not change password.';
+                                  saving = false;
+                                });
+                              }
+                            } catch (_) {
+                              setModal(() {
+                                error = 'Network error. Please try again.';
+                                saving = false;
+                              });
+                            }
+                          },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: saving
+                        ? const SizedBox(
+                            width: 18, height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : const Text('Update Password',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 15)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _BottomNav(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
+      decoration: const BoxDecoration(
+          color: AppColors.surfaceWhite,
+          border: Border(top: BorderSide(color: AppColors.cardBorder))),
+      child: Row(children: [
+        _NavItem(
+            icon: Icons.home_outlined,
+            label: 'Home',
+            onTap: () => Navigator.pushNamedAndRemoveUntil(
+                context, AppRoutes.dashboard, (r) => false)),
+        if (_userSex != 'male')
+          _NavItem(
+              icon: Icons.calendar_month_outlined,
+              label: 'Cycle',
+              onTap: () => Navigator.pushNamed(
+                  context, AppRoutes.cycleCalendar)),
+        _NavItem(
+            icon: Icons.chat_outlined,
+            label: 'Messages',
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.chat)),
+        _NavItem(
+            icon: Icons.bar_chart_outlined,
+            label: 'Results',
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.riskScore)),
+        _NavItem(
+            icon: Icons.person_outline,
+            label: 'Profile',
+            active: true,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.profile)),
+      ]),
+    );
+  }
 }
 
-// ─────────────────────────────────────────────
-//  NOTIFICATION SETTINGS SCREEN
-// ─────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// NotificationSettingsScreen  ← Profile → Notification Settings
+//
+// This is what the "Notification Settings" row in Profile opens.
+// Toggle switches for reminder PREFERENCES — completely different from the
+// notification inbox. No API yet; state is local with sensible defaults.
+// ══════════════════════════════════════════════════════════════════════════════
+
 class NotificationSettingsScreen extends StatefulWidget {
   const NotificationSettingsScreen({super.key});
-
   @override
   State<NotificationSettingsScreen> createState() =>
       _NotificationSettingsScreenState();
@@ -427,83 +831,68 @@ class NotificationSettingsScreen extends StatefulWidget {
 
 class _NotificationSettingsScreenState
     extends State<NotificationSettingsScreen> {
-  String _morningTime = '08:00';
-  String _eveningTime = '20:00';
-  bool _morning = true;
-  bool _evening = true;
-  bool _weekly = true;
-  bool _period = true;
-  bool _risk = true;
-  bool _wearable = false;
-  bool _dnd = false;
+  // Reminder toggles
+  String? _userSex;
+  bool _morningReminder  = true;
+  bool _eveningReminder  = true;
+  bool _weeklyReminder   = true;
+  bool _riskAlerts       = true;
+  bool _cycleReminders   = true;
+  bool _clinicianUpdates = true;
+
+  // Quiet hours
+  bool _quietHours     = false;
+  TimeOfDay _quietFrom = const TimeOfDay(hour: 22, minute: 0);
+  TimeOfDay _quietTo   = const TimeOfDay(hour: 7,  minute: 0);
+
   bool _saved = false;
 
-  final List<String> _morningTimes = [
-    for (int h = 6; h <= 10; h++)
-      for (int m in [0, 30])
-        if (!(h == 10 && m == 30))
-          '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}'
-  ];
+  void _onChanged() => setState(() => _saved = false);
 
-  final List<String> _eveningTimes = [
-    for (int h = 18; h <= 22; h++)
-      for (int m in [0, 30])
-        if (!(h == 22 && m == 30))
-          '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}'
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadSex();
+  }
 
-  void _showTimePicker(
-      BuildContext context, String current, List<String> times, ValueChanged<String> onSelect) {
-    showModalBottomSheet(
+  Future<void> _loadSex() async {
+    final sex = (await SharedPreferences.getInstance()).getString('user_sex');
+    if (mounted) setState(() => _userSex = sex);
+  }
+
+  Future<void> _pickTime(bool isFrom) async {
+    final picked = await showTimePicker(
       context: context,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => SizedBox(
-        height: 300,
-        child: Column(
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.cardBorder,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: ListView.builder(
-                itemCount: times.length,
-                itemBuilder: (_, i) {
-                  final t = times[i];
-                  final selected = t == current;
-                  return ListTile(
-                    title: Text(t,
-                        style: TextStyle(
-                          fontWeight: selected
-                              ? FontWeight.w700
-                              : FontWeight.w400,
-                          color: selected
-                              ? AppColors.primary
-                              : AppColors.textDark,
-                        )),
-                    trailing: selected
-                        ? const Icon(Icons.check, color: AppColors.primary)
-                        : null,
-                    tileColor: selected
-                        ? AppColors.primary.withOpacity(0.08)
-                        : null,
-                    onTap: () {
-                      onSelect(t);
-                      Navigator.pop(context);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
+      initialTime: isFrom ? _quietFrom : _quietTo,
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: const ColorScheme.light(primary: AppColors.primary),
         ),
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        if (isFrom) {
+          _quietFrom = picked;
+        } else {
+          _quietTo   = picked;
+        }
+        _saved = false;
+      });
+    }
+  }
+
+  void _save() {
+    // TODO: persist to user preferences API when endpoint is available
+    setState(() => _saved = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Notification preferences saved.'),
+        backgroundColor: AppColors.riskLow,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -516,1349 +905,293 @@ class _NotificationSettingsScreenState
         backgroundColor: AppColors.surfaceWhite,
         elevation: 0,
         leading: const BackButton(color: AppColors.textDark),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Notification Settings', style: AppTextStyles.screenTitle),
-            Text('Manage your reminders and alerts',
-                style: AppTextStyles.smallText),
-          ],
-        ),
-      ),
-      body: Stack(
-        children: [
-          SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 100),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _sectionLabel('Check-in Reminder Times'),
-                _ProfileCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _TimeRow(
-                        icon: Icons.wb_sunny_outlined,
-                        iconColor: const Color(0xFFF5A623),
-                        iconBg: const Color(0xFFFFFBF0),
-                        label: 'Morning Check-In',
-                        subtitle: 'When to remind you',
-                        time: _morningTime,
-                        onTap: () => _showTimePicker(
-                            context, _morningTime, _morningTimes,
-                            (v) => setState(() => _morningTime = v)),
-                      ),
-                      const Divider(height: 1, color: AppColors.divider),
-                      _TimeRow(
-                        icon: Icons.nightlight_round,
-                        iconColor: const Color(0xFF5B6FBE),
-                        iconBg: const Color(0xFFEEF0FF),
-                        label: 'Evening Check-In',
-                        subtitle: 'When to remind you',
-                        time: _eveningTime,
-                        onTap: () => _showTimePicker(
-                            context, _eveningTime, _eveningTimes,
-                            (v) => setState(() => _eveningTime = v)),
-                      ),
-                    ],
-                  ),
-                ),
-                _sectionLabel('Notification Types'),
-                _ProfileCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _NotifRow(
-                        icon: Icons.wb_sunny_outlined,
-                        label: 'Morning Check-In Reminder',
-                        subtitle: 'Daily reminder to complete your morning check-in',
-                        value: _morning,
-                        onChanged: (v) => setState(() => _morning = v),
-                      ),
-                      const Divider(height: 1, indent: 56, color: AppColors.divider),
-                      _NotifRow(
-                        icon: Icons.nightlight_round,
-                        label: 'Evening Check-In Reminder',
-                        subtitle: 'Daily reminder to complete your evening check-in',
-                        value: _evening,
-                        onChanged: (v) => setState(() => _evening = v),
-                      ),
-                      const Divider(height: 1, indent: 56, color: AppColors.divider),
-                      _NotifRow(
-                        icon: Icons.calendar_today_outlined,
-                        label: 'Weekly Tool Prompts',
-                        subtitle: 'Reminders for mFG scoring and PHQ-4 assessment',
-                        value: _weekly,
-                        onChanged: (v) => setState(() => _weekly = v),
-                      ),
-                      const Divider(height: 1, indent: 56, color: AppColors.divider),
-                      _NotifRow(
-                        icon: Icons.show_chart,
-                        label: 'Period Tracking Alerts',
-                        subtitle: 'Predictions and reminders for cycle tracking',
-                        value: _period,
-                        onChanged: (v) => setState(() => _period = v),
-                      ),
-                      const Divider(height: 1, indent: 56, color: AppColors.divider),
-                      _NotifRow(
-                        icon: Icons.warning_amber_outlined,
-                        label: 'Risk Score Updates',
-                        subtitle: 'Notifications when your risk score changes significantly',
-                        value: _risk,
-                        onChanged: (v) => setState(() => _risk = v),
-                      ),
-                      const Divider(height: 1, indent: 56, color: AppColors.divider),
-                      _NotifRow(
-                        icon: Icons.access_time_outlined,
-                        label: 'Wearable Sync Reminders',
-                        subtitle: "Alerts when wearable data hasn't synced recently",
-                        value: _wearable,
-                        onChanged: (v) => setState(() => _wearable = v),
-                      ),
-                    ],
-                  ),
-                ),
-                _sectionLabel('Quiet Hours'),
-                _ProfileCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _NotifRow(
-                        icon: Icons.do_not_disturb_on_outlined,
-                        label: 'Do Not Disturb',
-                        subtitle: 'Pause all notifications',
-                        value: _dnd,
-                        onChanged: (v) => setState(() => _dnd = v),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceLight,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            "When enabled, you won't receive any notifications between 10:00 PM and 7:00 AM. Critical risk alerts will still come through.",
-                            style: AppTextStyles.smallText,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.07),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: AppColors.primary.withOpacity(0.2)),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.notifications_outlined,
-                            color: AppColors.primary, size: 18),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Push notifications require permission from your device. Make sure notifications are enabled in your device settings for AI-MSHM.',
-                            style: AppTextStyles.smallText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              color: AppColors.surfaceWhite,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              child: ElevatedButton(
-                onPressed: () {
-                  setState(() => _saved = true);
-                  Future.delayed(const Duration(seconds: 2),
-                      () => setState(() => _saved = false));
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor:
-                      _saved ? const Color(0xFF2ECC71) : AppColors.primary,
-                  minimumSize: const Size(double.infinity, 52),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                child: Text(
-                  _saved ? '✓  Saved!' : 'Save Preferences',
-                  style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-        child: Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textLight,
-            letterSpacing: 0.8,
-          ),
-        ),
-      );
-}
-
-// ─────────────────────────────────────────────
-//  CONNECTED DEVICES SCREEN — Full sync/unsync
-// ─────────────────────────────────────────────
-
-class _DeviceInfo {
-  final String name;
-  final String subtitle;
-  final Color color;
-  final List<String> dataTags;
-  final IconData icon;
-  bool connected;
-  bool syncing;
-  bool syncDone;
-  String lastSynced;
-  int syncPercent;
-
-  _DeviceInfo({
-    required this.name,
-    required this.subtitle,
-    required this.color,
-    required this.dataTags,
-    required this.icon,
-    this.connected = false,
-    this.syncing = false,
-    this.syncDone = false,
-    this.lastSynced = 'Never',
-    this.syncPercent = 0,
-  });
-}
-
-class ConnectedDevicesScreen extends StatefulWidget {
-  const ConnectedDevicesScreen({super.key});
-
-  @override
-  State<ConnectedDevicesScreen> createState() =>
-      _ConnectedDevicesScreenState();
-}
-
-class _ConnectedDevicesScreenState extends State<ConnectedDevicesScreen> {
-  final List<_DeviceInfo> _devices = [
-    _DeviceInfo(
-      name: 'Apple Watch',
-      subtitle: 'Apple HealthKit',
-      color: const Color(0xFF1A1A1A),
-      icon: Icons.watch,
-      dataTags: ['HRV', 'Steps', 'Sleep', 'Heart Rate'],
-      connected: true,
-      lastSynced: '2 hours ago',
-      syncPercent: 72,
-    ),
-    _DeviceInfo(
-      name: 'Fitbit',
-      subtitle: 'Fitbit',
-      color: const Color(0xFF00B0B9),
-      icon: Icons.fitness_center,
-      dataTags: ['HRV', 'Steps', 'Sleep'],
-      connected: false,
-      lastSynced: 'Never',
-      syncPercent: 0,
-    ),
-    _DeviceInfo(
-      name: 'Garmin',
-      subtitle: 'Garmin Connect',
-      color: const Color(0xFF006EC7),
-      icon: Icons.directions_run,
-      dataTags: ['HRV', 'Steps', 'GPS'],
-      connected: false,
-      lastSynced: 'Never',
-      syncPercent: 0,
-    ),
-    _DeviceInfo(
-      name: 'Oura Ring',
-      subtitle: 'Oura Health',
-      color: const Color(0xFF5B5B5B),
-      icon: Icons.circle_outlined,
-      dataTags: ['HRV', 'Sleep', 'Readiness'],
-      connected: false,
-      lastSynced: 'Never',
-      syncPercent: 0,
-    ),
-    _DeviceInfo(
-      name: 'WHOOP',
-      subtitle: 'WHOOP Band',
-      color: const Color(0xFF1A1A2E),
-      icon: Icons.sports_gymnastics,
-      dataTags: ['HRV', 'Recovery', 'Strain'],
-      connected: false,
-      lastSynced: 'Never',
-      syncPercent: 0,
-    ),
-  ];
-
-  List<_DeviceInfo> get _connected =>
-      _devices.where((d) => d.connected).toList();
-  List<_DeviceInfo> get _available =>
-      _devices.where((d) => !d.connected).toList();
-
-  // ── Sync a device ─────────────────────────────────────────────────────────
-  Future<void> _syncDevice(_DeviceInfo device) async {
-    setState(() {
-      device.syncing = true;
-      device.syncDone = false;
-    });
-    await Future.delayed(const Duration(milliseconds: 1800));
-    if (!mounted) return;
-    setState(() {
-      device.syncing = false;
-      device.syncDone = true;
-      device.lastSynced = 'Just now';
-      device.syncPercent = 85 + _devices.indexOf(device) * 3;
-    });
-    await Future.delayed(const Duration(seconds: 3));
-    if (!mounted) return;
-    setState(() => device.syncDone = false);
-  }
-
-  // ── Connect a device ──────────────────────────────────────────────────────
-  Future<void> _connectDevice(_DeviceInfo device) async {
-    setState(() => device.syncing = true);
-    await Future.delayed(const Duration(milliseconds: 1200));
-    if (!mounted) return;
-    setState(() {
-      device.connected = true;
-      device.syncing = false;
-      device.lastSynced = 'Just now';
-      device.syncPercent = 80;
-    });
-  }
-
-  // ── Disconnect confirmation dialog ────────────────────────────────────────
-  void _confirmDisconnect(_DeviceInfo device) {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Disconnect ${device.name}?'),
-        content: const Text(
-          'This will stop syncing data from this device. Your existing data will be preserved.',
-        ),
+        title: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Notification Settings',
+              style: TextStyle(
+                  fontSize: 17, fontWeight: FontWeight.w700,
+                  color: AppColors.textDark)),
+          Text('Reminders & alert preferences',
+              style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
+        ]),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel',
-                style: TextStyle(color: AppColors.textMedium)),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(context);
-              setState(() {
-                device.connected = false;
-                device.syncDone = false;
-                device.syncing = false;
-                device.lastSynced = 'Never';
-                device.syncPercent = 0;
-              });
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
+          if (!_saved)
+            TextButton(
+              onPressed: _save,
+              child: const Text('Save',
+                  style: TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700)),
             ),
-            child: const Text('Disconnect',
-                style: TextStyle(color: Colors.white)),
-          ),
         ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surfaceWhite,
-        elevation: 0,
-        leading: const BackButton(color: AppColors.textDark),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Connected Devices', style: AppTextStyles.screenTitle),
-            Text('Manage wearable integrations',
-                style: AppTextStyles.smallText),
-          ],
-        ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 40),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ── Connected devices section ─────────────────────────────
-            if (_connected.isNotEmpty) ...[
-              _sectionLabel('CONNECTED DEVICES (${_connected.length})'),
-              ..._connected.map((d) => _ConnectedDeviceCard(
-                    device: d,
-                    onSync: () => _syncDevice(d),
-                    onDisconnect: () => _confirmDisconnect(d),
-                  )),
+        padding: const EdgeInsets.all(16),
+        child: Column(children: [
+
+          // ── Daily check-in reminders ────────────────────────────
+          _buildSection(
+            title: 'Daily Check-ins',
+            description: 'Get reminded to complete your daily symptom logs.',
+            rows: [
+              _ToggleRow(
+                icon: Icons.wb_sunny_outlined,
+                iconBg: const Color(0xFFFFF3E0),
+                iconColor: Colors.orange,
+                label: 'Morning Reminder',
+                subtitle: 'Remind me to do my morning check-in',
+                value: _morningReminder,
+                onChanged: (v) { setState(() => _morningReminder = v); _onChanged(); },
+              ),
+              const Divider(height: 1, color: AppColors.divider, indent: 60),
+              _ToggleRow(
+                icon: Icons.nightlight_round,
+                iconBg: const Color(0xFFE0F2F1),
+                iconColor: AppColors.primary,
+                label: 'Evening Reminder',
+                subtitle: 'Remind me to do my evening check-in',
+                value: _eveningReminder,
+                onChanged: (v) { setState(() => _eveningReminder = v); _onChanged(); },
+              ),
             ],
+          ),
+          const SizedBox(height: 16),
 
-            // ── Available integrations ────────────────────────────────
-            _sectionLabel('AVAILABLE INTEGRATIONS'),
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceWhite,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.cardBorder),
+          // ── Weekly tools reminders ──────────────────────────────
+          _buildSection(
+            title: 'Weekly Tools',
+            description: 'Get reminded when your weekly assessments are due.',
+            rows: [
+              _ToggleRow(
+                icon: Icons.assignment_outlined,
+                iconBg: const Color(0xFFE3F2FD),
+                iconColor: const Color(0xFF1565C0),
+                label: 'Weekly Tools Reminder',
+                subtitle: 'Remind me when mFG, PHQ-4, and others are due',
+                value: _weeklyReminder,
+                onChanged: (v) { setState(() => _weeklyReminder = v); _onChanged(); },
               ),
-              child: Column(
-                children: _available.asMap().entries.map((entry) {
-                  final i = entry.key;
-                  final d = entry.value;
-                  return Column(
-                    children: [
-                      _AvailableDeviceRow(
-                        device: d,
-                        onConnect: () => _connectDevice(d),
-                      ),
-                      if (i < _available.length - 1)
-                        const Divider(
-                            height: 1, color: AppColors.divider),
-                    ],
-                  );
-                }).toList(),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // ── Health alerts ───────────────────────────────────────
+          _buildSection(
+            title: 'Health Alerts',
+            description: 'Critical notifications about your health status.',
+            rows: [
+              _ToggleRow(
+                icon: Icons.warning_amber_outlined,
+                iconBg: const Color(0xFFFFF3E0),
+                iconColor: AppColors.riskHigh,
+                label: 'Risk Score Alerts',
+                subtitle: 'Notify me when my PMOS risk score changes significantly',
+                value: _riskAlerts,
+                onChanged: (v) { setState(() => _riskAlerts = v); _onChanged(); },
               ),
-            ),
-
-            // ── Sync settings ─────────────────────────────────────────
-            _sectionLabel('SYNC SETTINGS'),
-            _SyncSettingsCard(),
-
-            const SizedBox(height: 24),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
-        child: Text(
-          text,
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textLight,
-            letterSpacing: 0.8,
-          ),
-        ),
-      );
-}
-
-// ── Connected device card ─────────────────────────────────────────────────────
-class _ConnectedDeviceCard extends StatelessWidget {
-  final _DeviceInfo device;
-  final VoidCallback onSync;
-  final VoidCallback onDisconnect;
-
-  const _ConnectedDeviceCard({
-    required this.device,
-    required this.onSync,
-    required this.onDisconnect,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.cardBorder),
-      ),
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Device icon
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: device.color,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(device.icon, color: Colors.white, size: 26),
-                ),
-                const SizedBox(width: 12),
-
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Name + Connected badge
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(device.name,
-                                style: AppTextStyles.cardTitle
-                                    .copyWith(fontSize: 15),
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE8F5E9),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: const BoxDecoration(
-                                    color: Color(0xFF2ECC71),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                const Text('Connected',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF2E7D32),
-                                    )),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(device.subtitle,
-                          style: AppTextStyles.cardSubtitle),
-                      const SizedBox(height: 6),
-
-                      // Last synced + sync %
-                      Row(
-                        children: [
-                          const Icon(Icons.access_time_outlined,
-                              size: 12, color: AppColors.textLight),
-                          const SizedBox(width: 4),
-                          Text(device.lastSynced,
-                              style: AppTextStyles.smallText),
-                          const SizedBox(width: 12),
-                          const Icon(Icons.trending_up,
-                              size: 12, color: AppColors.textLight),
-                          const SizedBox(width: 4),
-                          Text('${device.syncPercent}%',
-                              style: AppTextStyles.smallText),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Data tags
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: device.dataTags
-                            .map((tag) => Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.primary.withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                        color: AppColors.primary
-                                            .withOpacity(0.2)),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        width: 5,
-                                        height: 5,
-                                        decoration: const BoxDecoration(
-                                          color: AppColors.primary,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(tag,
-                                          style: AppTextStyles.smallText
-                                              .copyWith(
-                                                  color: AppColors.primary,
-                                                  fontWeight:
-                                                      FontWeight.w600)),
-                                    ],
-                                  ),
-                                ))
-                            .toList(),
-                      ),
-                    ],
-                  ),
+              if (_userSex != 'male') ...[
+                const Divider(height: 1, color: AppColors.divider, indent: 60),
+                _ToggleRow(
+                  icon: Icons.calendar_today_outlined,
+                  iconBg: const Color(0xFFF3E5F5),
+                  iconColor: const Color(0xFF9C27B0),
+                  label: 'Cycle Reminders',
+                  subtitle: 'Notify me about upcoming period and fertile window',
+                  value: _cycleReminders,
+                  onChanged: (v) { setState(() => _cycleReminders = v); _onChanged(); },
                 ),
               ],
-            ),
-          ),
-
-          // ── Sync Now + Disconnect row ─────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: Row(
-              children: [
-                // Sync button
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: device.syncing ? null : onSync,
-                    icon: device.syncing
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: AppColors.primary))
-                        : Icon(
-                            device.syncDone ? Icons.check : Icons.sync,
-                            size: 16,
-                            color: device.syncDone
-                                ? const Color(0xFF2ECC71)
-                                : AppColors.primary),
-                    label: Text(
-                      device.syncing
-                          ? 'Syncing...'
-                          : device.syncDone
-                              ? '✓  Synced!'
-                              : 'Sync Now',
-                      style: AppTextStyles.inputLabel.copyWith(
-                          color: device.syncDone
-                              ? const Color(0xFF2ECC71)
-                              : AppColors.textDark),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 44),
-                      side: const BorderSide(color: AppColors.inputBorder),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-
-                // Disconnect (X) button
-                GestureDetector(
-                  onTap: onDisconnect,
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: AppColors.riskHigh.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                          color: AppColors.riskHigh.withOpacity(0.2)),
-                    ),
-                    child: const Icon(Icons.close,
-                        color: AppColors.riskHigh, size: 18),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Available device row ──────────────────────────────────────────────────────
-class _AvailableDeviceRow extends StatelessWidget {
-  final _DeviceInfo device;
-  final VoidCallback onConnect;
-
-  const _AvailableDeviceRow({
-    required this.device,
-    required this.onConnect,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: device.color.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Center(
-              child: Icon(device.icon, color: device.color, size: 20),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(device.name,
-                    style:
-                        AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                const SizedBox(height: 2),
-                Text('Connect your ${device.name} device',
-                    style: AppTextStyles.smallText),
-              ],
-            ),
-          ),
-          device.syncing
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: AppColors.primary))
-              : GestureDetector(
-                  onTap: onConnect,
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.add,
-                        color: AppColors.primary, size: 18),
-                  ),
-                ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── Sync settings card ────────────────────────────────────────────────────────
-class _SyncSettingsCard extends StatefulWidget {
-  @override
-  State<_SyncSettingsCard> createState() => _SyncSettingsCardState();
-}
-
-class _SyncSettingsCardState extends State<_SyncSettingsCard> {
-  bool _bgSync = true;
-  String _frequency = 'Every 15 min';
-
-  final List<String> _freqOptions = [
-    'Every 5 min',
-    'Every 15 min',
-    'Every 30 min',
-    'Every hour',
-    'Every 2 hours',
-  ];
-
-  void _showFreqPicker() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.cardBorder,
-                borderRadius: BorderRadius.circular(2),
+              const Divider(height: 1, color: AppColors.divider, indent: 60),
+              _ToggleRow(
+                icon: Icons.medical_services_outlined,
+                iconBg: const Color(0xFFE8F5E9),
+                iconColor: AppColors.riskLow,
+                label: 'Clinician Updates',
+                subtitle: 'Notify me when a clinician updates my case',
+                value: _clinicianUpdates,
+                onChanged: (v) { setState(() => _clinicianUpdates = v); _onChanged(); },
               ),
-            ),
-            const SizedBox(height: 8),
-            ..._freqOptions.map((f) => ListTile(
-                  title: Text(f,
-                      style: TextStyle(
-                        fontWeight: f == _frequency
-                            ? FontWeight.w700
-                            : FontWeight.w400,
-                        color: f == _frequency
-                            ? AppColors.primary
-                            : AppColors.textDark,
-                      )),
-                  trailing: f == _frequency
-                      ? const Icon(Icons.check, color: AppColors.primary)
-                      : null,
-                  tileColor: f == _frequency
-                      ? AppColors.primary.withOpacity(0.08)
-                      : null,
-                  onTap: () {
-                    setState(() => _frequency = f);
-                    Navigator.pop(context);
-                  },
-                )),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.cardBorder),
-      ),
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Background Sync',
-                          style:
-                              AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                      const SizedBox(height: 2),
-                      Text('Automatically sync data in the background',
-                          style: AppTextStyles.smallText),
-                    ],
-                  ),
-                ),
-                Switch(
-                  value: _bgSync,
-                  onChanged: (v) => setState(() => _bgSync = v),
-                  activeColor: AppColors.primary,
-                ),
-              ],
-            ),
+            ],
           ),
-          const Divider(height: 1, color: AppColors.divider),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Sync Frequency',
-                          style:
-                              AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                      const SizedBox(height: 2),
-                      Text('How often to sync wearable data',
-                          style: AppTextStyles.smallText),
-                    ],
-                  ),
-                ),
-                GestureDetector(
-                  onTap: _showFreqPicker,
-                  child: Row(
-                    children: [
-                      Text(_frequency,
-                          style:
-                              AppTextStyles.activityTitle.copyWith(fontSize: 13)),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.keyboard_arrow_down,
-                          size: 16, color: AppColors.textMedium),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+          const SizedBox(height: 16),
 
-// ─────────────────────────────────────────────
-//  DATA & PRIVACY SCREEN
-// ─────────────────────────────────────────────
-class DataPrivacyScreen extends StatefulWidget {
-  const DataPrivacyScreen({super.key});
-
-  @override
-  State<DataPrivacyScreen> createState() => _DataPrivacyScreenState();
-}
-
-class _DataPrivacyScreenState extends State<DataPrivacyScreen> {
-  bool _behavioral = true;
-  bool _wearable = true;
-  bool _clinical = true;
-  bool _clinician = true;
-  bool _research = false;
-  bool _model = true;
-  bool _saved = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surfaceWhite,
-        elevation: 0,
-        leading: const BackButton(color: AppColors.textDark),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Data & Privacy', style: AppTextStyles.screenTitle),
-            Text('Control your health data', style: AppTextStyles.smallText),
-          ],
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Container(
-              width: 32, height: 32,
-              decoration: BoxDecoration(
-                color: AppColors.primary.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(8),
+          // ── Quiet hours ─────────────────────────────────────────
+          _buildSection(
+            title: 'Quiet Hours',
+            description: 'Mute all non-critical notifications during these hours.',
+            rows: [
+              _ToggleRow(
+                icon: Icons.do_not_disturb_outlined,
+                iconBg: const Color(0xFFF5F5F5),
+                iconColor: AppColors.textMedium,
+                label: 'Enable Quiet Hours',
+                subtitle: 'No reminders during the selected time window',
+                value: _quietHours,
+                onChanged: (v) { setState(() => _quietHours = v); _onChanged(); },
               ),
-              child: const Icon(Icons.shield_outlined,
-                  color: AppColors.primary, size: 16),
-            ),
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 100),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _sectionLabel('Data Layer Visibility'),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Text(
-                    'Control which data layers are used in your risk score calculation and visible to connected clinicians.',
-                    style: AppTextStyles.cardSubtitle,
-                  ),
+              if (_quietHours) ...[
+                const Divider(height: 1, color: AppColors.divider, indent: 60),
+                _TimeRow(
+                  label: 'From',
+                  time: _quietFrom,
+                  onTap: () => _pickTime(true),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
-                    children: [
-                      _DataLayerCard(
-                        icon: Icons.remove_red_eye_outlined,
-                        iconBg: const Color(0xFF7C3AED),
-                        label: 'Behavioral Data',
-                        subtitle: 'Daily check-ins, mood, symptoms',
-                        tags: const [
-                          'Morning/evening check-ins',
-                          'Fatigue levels',
-                          'Pain tracking'
-                        ],
-                        value: _behavioral,
-                        onChanged: (v) => setState(() => _behavioral = v),
-                      ),
-                      const SizedBox(height: 8),
-                      _DataLayerCard(
-                        icon: Icons.storage_outlined,
-                        iconBg: AppColors.primary,
-                        label: 'Wearable Data',
-                        subtitle: 'HRV, steps, sleep patterns',
-                        tags: const [
-                          'Heart rate variability',
-                          'Sleep stages',
-                          'Activity metrics'
-                        ],
-                        value: _wearable,
-                        onChanged: (v) => setState(() => _wearable = v),
-                      ),
-                      const SizedBox(height: 8),
-                      _DataLayerCard(
-                        icon: Icons.description_outlined,
-                        iconBg: const Color(0xFF0EA5E9),
-                        label: 'Clinical Data',
-                        subtitle: 'Lab results, ultrasound, assessments',
-                        tags: const [
-                          'Lab test results',
-                          'Ultrasound findings',
-                          'mFG scores'
-                        ],
-                        value: _clinical,
-                        onChanged: (v) => setState(() => _clinical = v),
-                      ),
-                    ],
-                  ),
-                ),
-                _sectionLabel('Consent Management'),
-                _ProfileCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _ConsentRow(
-                        icon: Icons.people_outline,
-                        label: 'Share with Clinician',
-                        subtitle:
-                            'Allow your connected healthcare providers to view your data',
-                        value: _clinician,
-                        onChanged: (v) => setState(() => _clinician = v),
-                      ),
-                      const Divider(height: 1, color: AppColors.divider),
-                      _ConsentRow(
-                        icon: Icons.folder_outlined,
-                        label: 'Anonymized Research',
-                        subtitle:
-                            'Contribute to PCOS research (fully anonymized)',
-                        value: _research,
-                        onChanged: (v) => setState(() => _research = v),
-                      ),
-                      const Divider(height: 1, color: AppColors.divider),
-                      _ConsentRow(
-                        icon: Icons.lock_outline,
-                        label: 'Model Improvement',
-                        subtitle:
-                            'Help improve AI predictions with your anonymized patterns',
-                        value: _model,
-                        onChanged: (v) => setState(() => _model = v),
-                      ),
-                    ],
-                  ),
-                ),
-                _sectionLabel('Your Data Rights'),
-                _ProfileCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      _RightsRow(
-                        icon: Icons.download_outlined,
-                        iconColor: AppColors.primary,
-                        label: 'Export My Data',
-                        subtitle: 'Download all your health data as a file',
-                        onTap: () {},
-                      ),
-                      const Divider(height: 1, color: AppColors.divider),
-                      _RightsRow(
-                        icon: Icons.delete_outline,
-                        iconColor: AppColors.riskHigh,
-                        label: 'Delete All Data',
-                        labelColor: AppColors.riskHigh,
-                        subtitle: 'Permanently erase your account and data',
-                        onTap: () => showDialog(
-                          context: context,
-                          builder: (_) => AlertDialog(
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16)),
-                            title: Text('Delete All Data',
-                                style: TextStyle(color: AppColors.riskHigh)),
-                            content: const Text(
-                                'This will permanently erase your account and all associated health data. This action cannot be undone.'),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('Cancel'),
-                              ),
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: Text('Delete',
-                                    style: TextStyle(
-                                        color: AppColors.riskHigh)),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.07),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: AppColors.primary.withOpacity(0.2)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.shield_outlined,
-                            color: AppColors.primary, size: 20),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Your Data is Protected',
-                                  style: AppTextStyles.activityTitle
-                                      .copyWith(fontSize: 14)),
-                              const SizedBox(height: 4),
-                              Text(
-                                'All health data is encrypted at rest and in transit. We comply with HIPAA regulations and never sell your personal information to third parties.',
-                                style: AppTextStyles.smallText,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                const Divider(height: 1, color: AppColors.divider, indent: 60),
+                _TimeRow(
+                  label: 'To',
+                  time: _quietTo,
+                  onTap: () => _pickTime(false),
                 ),
               ],
-            ),
+            ],
           ),
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              color: AppColors.surfaceWhite,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              child: ElevatedButton(
-                onPressed: () {
-                  setState(() => _saved = true);
-                  Future.delayed(const Duration(seconds: 2),
-                      () => setState(() => _saved = false));
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor:
-                      _saved ? const Color(0xFF2ECC71) : AppColors.primary,
-                  minimumSize: const Size(double.infinity, 52),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                child: Text(
-                  _saved ? '✓  Saved!' : 'Save Privacy Settings',
-                  style: const TextStyle(
+          const SizedBox(height: 24),
+
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: _save,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+              ),
+              child: const Text('Save Preferences',
+                  style: TextStyle(
+                      color: Colors.white,
                       fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white),
-                ),
-              ),
+                      fontWeight: FontWeight.w600)),
             ),
           ),
-        ],
+          const SizedBox(height: 8),
+          const Text(
+            'Your notification preferences are stored locally on this device.',
+            style: TextStyle(fontSize: 12, color: AppColors.textLight),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 16),
+        ]),
       ),
     );
   }
 
-  Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-        child: Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textLight,
-            letterSpacing: 0.8,
-          ),
-        ),
-      );
-}
-
-// ═════════════════════════════════════════════
-//  SHARED PRIVATE WIDGETS
-// ═════════════════════════════════════════════
-
-class _ProfileCard extends StatelessWidget {
-  final Widget child;
-  final EdgeInsets? padding;
-  const _ProfileCard({required this.child, this.padding});
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildSection({
+    required String title,
+    required String description,
+    required List<Widget> rows,
+  }) {
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: padding ?? const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: AppColors.cardBorder),
       ),
-      child: child,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+            Text(title.toUpperCase(),
+                style: const TextStyle(
+                    fontSize: 11, fontWeight: FontWeight.w700,
+                    color: AppColors.textLight, letterSpacing: 0.8)),
+            const SizedBox(height: 4),
+            Text(description,
+                style: const TextStyle(
+                    fontSize: 12, color: AppColors.textMedium)),
+          ]),
+        ),
+        ...rows,
+        const SizedBox(height: 4),
+      ]),
     );
   }
 }
 
-class _DemoTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  const _DemoTile(
-      {required this.icon, required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Row(
-        children: [
-          Container(
-            width: 32, height: 32,
-            decoration: BoxDecoration(
-              color: AppColors.primary.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, color: AppColors.primary, size: 16),
-          ),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: AppTextStyles.smallText),
-              Text(value,
-                  style: AppTextStyles.cardTitle.copyWith(fontSize: 14)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CompletionRow extends StatelessWidget {
-  final String label;
-  final double value;
-  final Color color;
-  const _CompletionRow(
-      {required this.label, required this.value, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 82,
-          child: Text(label,
-              style: AppTextStyles.smallText.copyWith(fontSize: 11)),
-        ),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: value,
-              minHeight: 7,
-              backgroundColor: AppColors.progressBg,
-              valueColor: AlwaysStoppedAnimation<Color>(color),
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        SizedBox(
-          width: 32,
-          child: Text(
-            '${(value * 100).round()}%',
-            textAlign: TextAlign.right,
-            style: AppTextStyles.smallText.copyWith(
-                fontSize: 11, fontWeight: FontWeight.w700,
-                color: AppColors.textDark),
-          ),
-        ),
-      ],
-    );
-  }
-}
+// ── Shared small widgets ───────────────────────────────────────────────────────
 
 class _SettingsRow extends StatelessWidget {
   final IconData icon;
+  final Color iconBg, iconColor;
   final String label;
-  final String subtitle;
+  final String? subtitle;
+  final Color? subtitleColor;
   final VoidCallback onTap;
-  const _SettingsRow(
-      {required this.icon,
-      required this.label,
-      required this.subtitle,
-      required this.onTap});
+
+  const _SettingsRow({
+    required this.icon,
+    required this.iconBg,
+    required this.iconColor,
+    required this.label,
+    required this.onTap,
+    this.subtitle,
+    this.subtitleColor,
+  });
 
   @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(children: [
             Container(
-              width: 36, height: 36,
+              width: 38, height: 38,
               decoration: BoxDecoration(
-                color: AppColors.iconBg,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: AppColors.primary, size: 18),
+                  color: iconBg, borderRadius: BorderRadius.circular(10)),
+              child: Icon(icon, color: iconColor, size: 18),
             ),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label,
-                      style: AppTextStyles.activityTitle
-                          .copyWith(fontSize: 14)),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(label,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w500,
+                        color: AppColors.textDark)),
+                if (subtitle != null) ...[
                   const SizedBox(height: 2),
-                  Text(subtitle, style: AppTextStyles.smallText),
+                  Text(subtitle!,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: subtitleColor ?? AppColors.textMedium),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1),
                 ],
-              ),
+              ]),
             ),
             const Icon(Icons.chevron_right,
-                size: 20, color: AppColors.textLight),
-          ],
+                size: 18, color: AppColors.textMedium),
+          ]),
         ),
-      ),
-    );
-  }
+      );
 }
 
-class _TimeRow extends StatelessWidget {
+class _ToggleRow extends StatelessWidget {
   final IconData icon;
-  final Color iconColor, iconBg;
-  final String label, subtitle, time;
-  final VoidCallback onTap;
-  const _TimeRow(
-      {required this.icon,
-      required this.iconColor,
-      required this.iconBg,
-      required this.label,
-      required this.subtitle,
-      required this.time,
-      required this.onTap});
+  final Color iconBg, iconColor;
+  final String label, subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  const _ToggleRow({
+    required this.icon,
+    required this.iconBg,
+    required this.iconColor,
+    required this.label,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(children: [
           Container(
-            width: 36, height: 36,
+            width: 38, height: 38,
             decoration: BoxDecoration(
                 color: iconBg, borderRadius: BorderRadius.circular(10)),
             child: Icon(icon, color: iconColor, size: 18),
@@ -1866,255 +1199,145 @@ class _TimeRow extends StatelessWidget {
           const SizedBox(width: 14),
           Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label,
-                    style: AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: AppTextStyles.smallText),
-              ],
-            ),
-          ),
-          GestureDetector(
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                border: Border.all(color: AppColors.inputBorder),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                children: [
-                  Text(time,
-                      style: AppTextStyles.cardTitle.copyWith(fontSize: 14)),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.keyboard_arrow_down,
-                      size: 14, color: AppColors.textMedium),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NotifRow extends StatelessWidget {
-  final IconData icon;
-  final String label, subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-  const _NotifRow(
-      {required this.icon,
-      required this.label,
-      required this.subtitle,
-      required this.value,
-      required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Container(
-            width: 36, height: 36,
-            decoration: BoxDecoration(
-              color: AppColors.iconBg,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: AppColors.primary, size: 18),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label,
-                    style: AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: AppTextStyles.smallText),
-              ],
-            ),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: AppColors.primary,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DataLayerCard extends StatelessWidget {
-  final IconData icon;
-  final Color iconBg;
-  final String label, subtitle;
-  final List<String> tags;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-  const _DataLayerCard(
-      {required this.icon,
-      required this.iconBg,
-      required this.label,
-      required this.subtitle,
-      required this.tags,
-      required this.value,
-      required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceWhite,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.cardBorder),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 42, height: 42,
-            decoration: BoxDecoration(
-              color: iconBg.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: iconBg, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label,
-                    style: AppTextStyles.cardTitle.copyWith(fontSize: 14)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: AppTextStyles.cardSubtitle),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: tags
-                      .map((t) => Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceLight,
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(color: AppColors.cardBorder),
-                            ),
-                            child: Text(t, style: AppTextStyles.smallText),
-                          ))
-                      .toList(),
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: AppColors.primary,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ConsentRow extends StatelessWidget {
-  final IconData icon;
-  final String label, subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-  const _ConsentRow(
-      {required this.icon,
-      required this.label,
-      required this.subtitle,
-      required this.value,
-      required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Container(
-            width: 36, height: 36,
-            decoration: BoxDecoration(
-              color: AppColors.iconBg,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: AppColors.primary, size: 18),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label,
-                    style: AppTextStyles.activityTitle.copyWith(fontSize: 14)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: AppTextStyles.smallText),
-              ],
-            ),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: AppColors.primary,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RightsRow extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final String label, subtitle;
-  final Color? labelColor;
-  final VoidCallback onTap;
-  const _RightsRow(
-      {required this.icon,
-      required this.iconColor,
-      required this.label,
-      this.labelColor,
-      required this.subtitle,
-      required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, color: iconColor, size: 20),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label,
-                      style: AppTextStyles.activityTitle.copyWith(
-                          fontSize: 14, color: labelColor)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: AppTextStyles.smallText),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right,
-                size: 20, color: AppColors.textLight),
-          ],
-        ),
-      ),
-    );
+              Text(label,
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w500,
+                      color: AppColors.textDark)),
+              const SizedBox(height: 2),
+              Text(subtitle,
+                  style: const TextStyle(
+                      fontSize: 12, color: AppColors.textMedium)),
+            ]),
+          ),
+          Switch(
+            value: value,
+            onChanged: onChanged,
+            activeColor: AppColors.primary,
+          ),
+        ]),
+      );
+}
+
+class _TimeRow extends StatelessWidget {
+  final String label;
+  final TimeOfDay time;
+  final VoidCallback onTap;
+
+  const _TimeRow({required this.label, required this.time, required this.onTap});
+
+  String _fmt(TimeOfDay t) {
+    final h = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    final m = t.minute.toString().padLeft(2, '0');
+    final period = t.period == DayPeriod.am ? 'AM' : 'PM';
+    return '$h:$m $period';
   }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(children: [
+            Container(
+              width: 38, height: 38,
+              decoration: BoxDecoration(
+                  color: AppColors.surfaceLight,
+                  borderRadius: BorderRadius.circular(10)),
+              child: const Icon(Icons.access_time,
+                  color: AppColors.textMedium, size: 18),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(label,
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w500,
+                      color: AppColors.textDark)),
+            ),
+            Text(_fmt(time),
+                style: const TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w600,
+                    color: AppColors.primary)),
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_right,
+                size: 16, color: AppColors.textMedium),
+          ]),
+        ),
+      );
+}
+
+class _HccRow extends StatelessWidget {
+  final IconData icon;
+  final String label, value;
+  final Color color;
+
+  const _HccRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Container(
+          width: 32, height: 32,
+          decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8)),
+          child: Icon(icon, color: color, size: 16),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label,
+                style: const TextStyle(
+                    fontSize: 11, color: AppColors.textLight,
+                    fontWeight: FontWeight.w600)),
+            const SizedBox(height: 1),
+            Text(value,
+                style: const TextStyle(
+                    fontSize: 13, color: AppColors.textDark,
+                    fontWeight: FontWeight.w500),
+                overflow: TextOverflow.ellipsis),
+          ]),
+        ),
+      ]);
+}
+
+class _NavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _NavItem({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: GestureDetector(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(children: [
+              Icon(icon,
+                  size: 22,
+                  color: active ? AppColors.primary : AppColors.textMedium),
+              const SizedBox(height: 3),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: active ? AppColors.primary : AppColors.textMedium,
+                      fontWeight:
+                          active ? FontWeight.w600 : FontWeight.w400)),
+            ]),
+          ),
+        ),
+      );
 }

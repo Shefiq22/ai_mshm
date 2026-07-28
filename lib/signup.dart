@@ -1,49 +1,125 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
 import 'widgets.dart';
+import 'api_service.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
-
   @override
   State<SignupScreen> createState() => _SignupScreenState();
 }
 
 class _SignupScreenState extends State<SignupScreen>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
+
+  late final AnimationController _ac =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
   late final Animation<double> _fade =
-      CurvedAnimation(parent: _c, curve: Curves.easeOut);
-  late final Animation<Offset> _slide = Tween<Offset>(
-    begin: const Offset(0, 0.08),
-    end: Offset.zero,
-  ).animate(CurvedAnimation(parent: _c, curve: Curves.easeOut));
+      CurvedAnimation(parent: _ac, curve: Curves.easeOut);
+  late final Animation<Offset> _slide =
+      Tween<Offset>(begin: const Offset(0, 0.08), end: Offset.zero)
+          .animate(CurvedAnimation(parent: _ac, curve: Curves.easeOut));
 
-  int _role = 0;
-  bool _obscurePw = true;
-  bool _obscureConfirm = true;
-  final _name = TextEditingController();
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  final _confirm = TextEditingController();
+  final _nameCtrl    = TextEditingController();
+  final _emailCtrl   = TextEditingController();
+  final _pwCtrl      = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+
+  // Role is always 'patient' — no clinician option.
+  bool    _obscurePw      = true;
+  bool    _obscureConfirm = true;
+  bool    _loading        = false;
+  String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _c.forward();
+    _ac.forward();
   }
 
   @override
   void dispose() {
-    _c.dispose();
-    _name.dispose();
-    _email.dispose();
-    _password.dispose();
-    _confirm.dispose();
+    _ac.dispose();
+    _nameCtrl.dispose();
+    _emailCtrl.dispose();
+    _pwCtrl.dispose();
+    _confirmCtrl.dispose();
     super.dispose();
+  }
+
+  // ── Register (Section 4.1) ─────────────────────────────────────────────────
+  Future<void> _handleRegister() async {
+    final name    = _nameCtrl.text.trim();
+    final email   = _emailCtrl.text.trim();
+    final pw      = _pwCtrl.text;
+    final confirm = _confirmCtrl.text;
+
+    if (name.isEmpty || email.isEmpty || pw.isEmpty || confirm.isEmpty) {
+      setState(() => _errorMessage = 'Please fill in all fields.');
+      return;
+    }
+    if (pw != confirm) {
+      setState(() => _errorMessage = 'Passwords do not match.');
+      return;
+    }
+
+    setState(() { _loading = true; _errorMessage = null; });
+
+    try {
+      final result = await ApiService.register(
+        fullName:        name,
+        email:           email,
+        password:        pw,
+        confirmPassword: confirm,
+        role:            'patient',
+      );
+      if (!mounted) return;
+
+      final statusCode = result['_statusCode'] as int? ?? 0;
+
+      // 201 = account created (Section 4.1)
+      if (statusCode == 201 || ApiService.isSuccess(result)) {
+        Navigator.pushNamed(context, AppRoutes.emailVerify, arguments: email);
+        return;
+      }
+
+      // 429 = rate limited
+      if (statusCode == 429) {
+        setState(() => _errorMessage =
+            'Too many attempts. Please wait a moment and try again.');
+        return;
+      }
+
+      // 400 = validation error — show first field-level error
+      final errors = result['errors'] as Map<String, dynamic>?;
+      if (errors != null && errors.isNotEmpty) {
+        final first = errors.values.first;
+        setState(() => _errorMessage = first is List
+            ? (first.first as String?) ?? 'Registration failed.'
+            : first.toString());
+      } else {
+        setState(() => _errorMessage =
+            (result['message'] as String?) ?? 'Registration failed.');
+      }
+    } on TimeoutException {
+      if (mounted) {
+        setState(() => _errorMessage =
+            'Server is starting up — please wait a moment and try again.');
+      }
+    } catch (e) {
+      debugPrint('>>> signup error: $e');
+      if (mounted) {
+        setState(() => _errorMessage =
+            e.toString().contains('SocketException')
+                ? 'No internet connection. Please check your network.'
+                : 'Something went wrong. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
@@ -65,119 +141,122 @@ class _SignupScreenState extends State<SignupScreen>
                   const SizedBox(height: 24),
                   const BrandBadge(),
                   const SizedBox(height: 14),
-                  Text('Create your account', style: AppTextStyles.screenTitle),
+                  const Text('Create your account',
+                      style: AppTextStyles.screenTitle),
                   const SizedBox(height: 6),
-                  Text('Start your personalised health journey',
+                  const Text('Start your personalised health journey',
                       style: AppTextStyles.screenSubtitle),
                   const SizedBox(height: 28),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceLight,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.cardBorder),
-                    ),
-                    child: Row(children: [
-                      _RoleTab(
-                        label: 'Patient',
-                        icon: Icons.person_outline,
-                        selected: _role == 0,
-                        onTap: () => setState(() => _role = 0),
-                      ),
-                      _RoleTab(
-                        label: 'Clinician',
-                        icon: Icons.medical_services_outlined,
-                        selected: _role == 1,
-                        onTap: () => setState(() => _role = 1),
-                      ),
-                    ]),
-                  ),
+
                   const SizedBox(height: 24),
-                  Text('Full Name', style: AppTextStyles.inputLabel),
+
+                  const Text('Full Name', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
-                    controller: _name,
+                    controller: _nameCtrl,
+                    textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
-                    decoration: InputDecoration(
-                      hintText: _role == 0 ? 'Your full name' : 'Dr. Full Name',
+                    decoration: const InputDecoration(
+                      hintText: 'Your full name',
+                      prefixIcon: Icon(Icons.person_outline,
+                          color: AppColors.textHint, size: 20),
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Text('Email', style: AppTextStyles.inputLabel),
+
+                  const Text('Email', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
-                    controller: _email,
+                    controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
-                    decoration: InputDecoration(
-                      hintText: _role == 0 ? 'you@example.com' : 'doctor@clinic.com',
+                    decoration: const InputDecoration(
+                      hintText: 'you@example.com',
+                      prefixIcon: Icon(Icons.mail_outline,
+                          color: AppColors.textHint, size: 20),
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Text('Password', style: AppTextStyles.inputLabel),
+
+                  const Text('Password', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
-                    controller: _password,
+                    controller: _pwCtrl,
                     obscureText: _obscurePw,
+                    textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
                     decoration: InputDecoration(
                       hintText: 'Min 8 characters',
+                      prefixIcon: const Icon(Icons.lock_outline,
+                          color: AppColors.textHint, size: 20),
                       suffixIcon: GestureDetector(
-                        onTap: () => setState(() => _obscurePw = !_obscurePw),
+                        onTap: () =>
+                            setState(() => _obscurePw = !_obscurePw),
                         child: Icon(
                           _obscurePw
                               ? Icons.visibility_off_outlined
                               : Icons.visibility_outlined,
-                          color: AppColors.textHint,
-                          size: 20,
+                          color: AppColors.textHint, size: 20,
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Text('Confirm Password', style: AppTextStyles.inputLabel),
+
+                  const Text('Confirm Password', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
-                    controller: _confirm,
+                    controller: _confirmCtrl,
                     obscureText: _obscureConfirm,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _handleRegister(),
                     style: AppTextStyles.inputText,
                     decoration: InputDecoration(
                       hintText: 'Re-enter password',
+                      prefixIcon: const Icon(Icons.lock_outline,
+                          color: AppColors.textHint, size: 20),
                       suffixIcon: GestureDetector(
-                        onTap: () =>
-                            setState(() => _obscureConfirm = !_obscureConfirm),
+                        onTap: () => setState(
+                            () => _obscureConfirm = !_obscureConfirm),
                         child: Icon(
                           _obscureConfirm
                               ? Icons.visibility_off_outlined
                               : Icons.visibility_outlined,
-                          color: AppColors.textHint,
-                          size: 20,
+                          color: AppColors.textHint, size: 20,
                         ),
                       ),
                     ),
                   ),
+
+                  if (_errorMessage != null) ...[
+                    const SizedBox(height: 12),
+                    _ErrorBanner(_errorMessage!),
+                  ],
+
                   const SizedBox(height: 28),
-                  // ── Routes to email verify, not onboarding directly ────
-                  PrimaryButton(
-                    label: 'Create Account',
-                    onPressed: () => Navigator.pushNamed(
-                        context, AppRoutes.emailVerify),
+
+                  if (_loading)
+                    _LoadingHint()
+                  else
+                    PrimaryButton(
+                        label: 'Create Account',
+                        onPressed: _handleRegister),
+
+                  const SizedBox(height: 20),
+                  Center(
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('Already have an account? ',
+                          style: AppTextStyles.smallText),
+                      GestureDetector(
+                        onTap: () => Navigator.pushReplacementNamed(
+                            context, AppRoutes.login),
+                        child: const Text('Log In',
+                            style: AppTextStyles.linkText),
+                      ),
+                    ]),
                   ),
                   const SizedBox(height: 32),
-                  Center(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('Already have an account? ',
-                            style: AppTextStyles.smallText),
-                        GestureDetector(
-                          onTap: () =>
-                              Navigator.pushNamed(context, AppRoutes.login),
-                          child: Text('Sign in', style: AppTextStyles.linkText),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
                 ],
               ),
             ),
@@ -193,42 +272,78 @@ class _RoleTab extends StatelessWidget {
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
-
   const _RoleTab({
     required this.label,
     required this.icon,
     required this.selected,
     required this.onTap,
   });
-
   @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            color: selected ? AppColors.primary : Colors.transparent,
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 16,
-                  color: selected ? Colors.white : AppColors.textMedium),
-              const SizedBox(width: 6),
-              Text(label,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: selected ? Colors.white : AppColors.textMedium,
-                  )),
-            ],
+  Widget build(BuildContext context) => Expanded(
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon,
+                    size: 16,
+                    color: selected ? Colors.white : AppColors.textMedium),
+                const SizedBox(width: 6),
+                Text(label,
+                    style: TextStyle(
+                      color:
+                          selected ? Colors.white : AppColors.textMedium,
+                      fontWeight: FontWeight.w500,
+                    )),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
+}
+
+// ── Shared small widgets ──────────────────────────────────────────────────────
+class _ErrorBanner extends StatelessWidget {
+  final String message;
+  const _ErrorBanner(this.message);
+  @override
+  Widget build(BuildContext context) => Container(
+        padding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.riskHigh.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(10),
+          border:
+              Border.all(color: AppColors.riskHigh.withOpacity(0.3)),
+        ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.error_outline, size: 16, color: AppColors.riskHigh),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message,
+                style:
+                    const TextStyle(fontSize: 13, color: AppColors.riskHigh)),
+          ),
+        ]),
+      );
+}
+
+class _LoadingHint extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) => const Column(children: [
+        Center(child: CircularProgressIndicator()),
+        SizedBox(height: 12),
+        Text(
+          'Connecting… this may take up to 30 s on first load.',
+          style: AppTextStyles.smallText,
+          textAlign: TextAlign.center,
+        ),
+      ]);
 }

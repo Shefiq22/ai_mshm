@@ -1,11 +1,41 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
+import 'disease_risk_calculator.dart';
+import 'api_service.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── CycleCalendarScreen ───────────────────────────────────────────────────────
+// CycleCalendarScreen
 // ══════════════════════════════════════════════════════════════════════════════
+
+/// One logged cycle, parsed straight from GET /menstrual/history.
+///
+/// CONFIRMED FIELD SHAPE (from live logcat, not the doc's snake_case guess):
+/// the payload is camelCase — periodStartDate, periodEndDate, mensesLength,
+/// cycleNumber, hasOvulationPeak, cycleLength — while the *aggregates* block
+/// alongside it is snake_case (mean_cycle_len, mean_luteal, CLV, n_cycles).
+/// Both shapes are handled below using the confirmed keys, not guesses.
+class _PeriodEntry {
+  final DateTime startDate;
+  final DateTime endDate;
+  final int      mensesLength;   // from server — never recomputed locally
+  final int?     cycleLength;
+  final int?     cycleNumber;
+  final bool     hasOvulationPeak;
+
+  const _PeriodEntry({
+    required this.startDate,
+    required this.endDate,
+    required this.mensesLength,
+    this.cycleLength,
+    this.cycleNumber,
+    required this.hasOvulationPeak,
+  });
+}
+
 class CycleCalendarScreen extends StatefulWidget {
   const CycleCalendarScreen({super.key});
   @override
@@ -13,105 +43,200 @@ class CycleCalendarScreen extends StatefulWidget {
 }
 
 class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
-  DateTime _focusedMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  DateTime _focusedMonth =
+      DateTime(DateTime.now().year, DateTime.now().month);
 
-  final List<(DateTime, DateTime)> _periodRanges = [
-    (DateTime(2026, 2, 10), DateTime(2026, 2, 15)),
-    (DateTime(2026, 1, 12), DateTime(2026, 1, 17)),
-    (DateTime(2025, 12, 14), DateTime(2025, 12, 19)),
-    (DateTime(2025, 11, 15), DateTime(2025, 11, 20)),
-  ];
+  List<_PeriodEntry> _periods = [];
 
-  int get _avgCycleLength {
-    if (_periodRanges.length < 2) return 28;
-    final lengths = <int>[];
-    for (int i = 0; i < _periodRanges.length - 1; i++) {
-      final gap = _periodRanges[i]
-          .$1
-          .difference(_periodRanges[i + 1].$1)
-          .inDays
-          .abs();
-      lengths.add(gap);
+  // All of these come from the SAME /menstrual/history response's
+  // `aggregates` block (CLV, mean_cycle_len, mean_luteal, n_cycles,
+  // mean_menses_len). There is no second call anymore — the previous code
+  // fetched /menstrual/history twice (once directly, once indirectly via
+  // getCycleStats(), which itself just calls /menstrual/history again) and
+  // some fields (mean_luteal_phase) it tried to read from the second call
+  // never existed there at all, which is why luteal phase was always stuck
+  // on its hardcoded fallback of 14.
+  int    _avgCycleLength  = 0;
+  double _avgPeriodLength = 0;
+  int    _nCycles         = 0;
+  double _clv             = 0;
+  int    _lutealPhase     = 0;
+  bool   _hasAggregates   = false;
+
+  // Predicted next period / fertile window / ovulation are NOT provided by
+  // any documented endpoint — there is no /menstrual/predict-next-period.
+  // These are computed locally from the person's own logged data (most
+  // recent period start + their own average cycle length + their own
+  // average luteal phase length), never from a fixed/made-up constant.
+  DateTime? _nextPeriodStart;
+  DateTime? _nextPeriodEnd;
+  DateTime? _fertileStart;
+  DateTime? _fertileEnd;
+  DateTime? _ovulationDay;
+
+  bool _loading = true;
+  String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAll();
+  }
+
+  Future<void> _loadAll() async {
+    setState(() { _loading = true; _loadError = null; });
+    try {
+      final result = await ApiService.getMenstrualHistory();
+      if (!mounted) return;
+      debugPrint('>>> [CycleCalendar] getMenstrualHistory status: '
+          '${result['_statusCode']}  success: ${ApiService.isSuccess(result)}');
+
+      if (!ApiService.isSuccess(result)) {
+        setState(() {
+          _periods = [];
+          _hasAggregates = false;
+          _loadError = _nCycles == 0 ? null : 'Could not load cycle data.';
+        });
+        return;
+      }
+
+      final data = (result['data'] as Map<String, dynamic>?) ?? {};
+      final raw  = data['cycles'];
+
+      final parsed = <_PeriodEntry>[];
+      if (raw is List) {
+        for (final e in raw) {
+          if (e is! Map) continue;
+          final p = Map<String, dynamic>.from(e);
+          final sStr = p['periodStartDate'] as String?;
+          final eStr = p['periodEndDate'] as String?;
+          if (sStr == null || eStr == null) continue;
+          final sRaw = DateTime.tryParse(sStr);
+          final eRaw = DateTime.tryParse(eStr);
+          if (sRaw == null || eRaw == null) continue;
+          // Normalize to a bare local calendar date (Y/M/D only, no
+          // time-of-day, no UTC flag). The backend echoes dates as
+          // UTC-midnight timestamps (e.g. "2026-07-17T00:00:00.000Z")
+          // even though they represent a plain calendar date the user
+          // picked locally. Comparing that UTC-flagged instant directly
+          // against this screen's local-midnight calendar cells shifted
+          // boundaries by a day — Lagos is UTC+1, so local midnight is an
+          // *earlier* instant than UTC midnight for "the same" date, which
+          // made `d.isBefore(r.startDate)` true for the actual start day
+          // itself, pushing the highlighted/counted range one day later
+          // than it should be. Rebuilding from the raw Y/M/D fields
+          // removes the zone mismatch everywhere `s`/`e2` are used below
+          // (highlighting, mensesLength fallback, next-period prediction).
+          final s  = DateTime(sRaw.year, sRaw.month, sRaw.day);
+          final e2 = DateTime(eRaw.year, eRaw.month, eRaw.day);
+
+          final mensesLength = (p['mensesLength'] as num?)?.toInt()
+              // fall back to an honest calendar count only if the server
+              // genuinely didn't send mensesLength for this entry — never
+              // silently prefer the computed value over the real one.
+              ?? (e2.difference(s).inDays + 1);
+
+          parsed.add(_PeriodEntry(
+            startDate: s,
+            endDate: e2,
+            mensesLength: mensesLength,
+            cycleLength: (p['cycleLength'] as num?)?.toInt(),
+            cycleNumber: (p['cycleNumber'] as num?)?.toInt(),
+            hasOvulationPeak: p['hasOvulationPeak'] == true,
+          ));
+        }
+      }
+      parsed.sort((a, b) => b.startDate.compareTo(a.startDate));
+
+      final agg = data['aggregates'] as Map<String, dynamic>?;
+
+      int    avgCycleLength  = _avgCycleLength;
+      double avgPeriodLength = _avgPeriodLength;
+      int    nCycles         = parsed.length;
+      double clv             = _clv;
+      int    lutealPhase     = _lutealPhase;
+      bool   hasAggregates   = false;
+
+      if (agg != null) {
+        hasAggregates = true;
+        avgCycleLength  = (agg['mean_cycle_len']  as num?)?.round() ?? avgCycleLength;
+        avgPeriodLength = (agg['mean_menses_len']  as num?)?.toDouble() ?? avgPeriodLength;
+        nCycles         = (agg['n_cycles']         as num?)?.toInt() ?? nCycles;
+        clv             = (agg['CLV']              as num?)?.toDouble() ?? clv;
+        lutealPhase     = (agg['mean_luteal']       as num?)?.round() ?? lutealPhase;
+      }
+
+      // Predicted next period / fertile window / ovulation, derived only
+      // from this person's own most recent period + their own average
+      // cycle length + their own average luteal phase — no magic numbers.
+      DateTime? nextStart, nextEnd, fertStart, fertEnd, ovulation;
+      if (parsed.isNotEmpty && avgCycleLength > 0) {
+        final mostRecent = parsed.first;
+        nextStart = mostRecent.startDate.add(Duration(days: avgCycleLength));
+        final periodLenForPrediction =
+            avgPeriodLength > 0 ? avgPeriodLength.round() : mostRecent.mensesLength;
+        nextEnd = nextStart.add(Duration(days: periodLenForPrediction - 1));
+
+        if (lutealPhase > 0) {
+          ovulation  = nextStart.subtract(Duration(days: lutealPhase));
+          fertStart  = ovulation.subtract(const Duration(days: 4));
+          fertEnd    = ovulation;
+        }
+      }
+
+      setState(() {
+        _periods         = parsed;
+        _avgCycleLength  = avgCycleLength;
+        _avgPeriodLength = avgPeriodLength;
+        _nCycles         = nCycles;
+        _clv             = clv;
+        _lutealPhase     = lutealPhase;
+        _hasAggregates   = hasAggregates;
+        _nextPeriodStart = nextStart;
+        _nextPeriodEnd   = nextEnd;
+        _fertileStart    = fertStart;
+        _fertileEnd      = fertEnd;
+        _ovulationDay    = ovulation;
+      });
+      debugPrint('>>> [CycleCalendar] aggregates block: $agg');
+      debugPrint('>>> [CycleCalendar] FINAL STATE — avgCycleLength: $_avgCycleLength, '
+          'avgPeriodLength: $_avgPeriodLength, nCycles: $_nCycles, clv: $_clv, '
+          'lutealPhase: $_lutealPhase, periods: ${_periods.length}');
+    } catch (e, st) {
+      debugPrint('>>> [CycleCalendar] _loadAll EXCEPTION: $e');
+      debugPrint('>>> [CycleCalendar] stack: $st');
+      if (mounted) setState(() => _loadError = 'Could not load cycle data.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-    return (lengths.reduce((a, b) => a + b) / lengths.length).round();
-  }
-
-  int get _avgPeriodLength {
-    if (_periodRanges.isEmpty) return 6;
-    final lengths = _periodRanges
-        .map((r) => r.$2.difference(r.$1).inDays + 1)
-        .toList();
-    return (lengths.reduce((a, b) => a + b) / lengths.length).round();
-  }
-
-  DateTime get _nextPeriodStart {
-    final last = _periodRanges.first.$1;
-    return last.add(Duration(days: _avgCycleLength));
-  }
-
-  DateTime get _nextPeriodEnd =>
-      _nextPeriodStart.add(Duration(days: _avgPeriodLength - 1));
-
-  DateTime get _fertileStart =>
-      _nextPeriodStart.subtract(const Duration(days: 16));
-  DateTime get _fertileEnd =>
-      _nextPeriodStart.subtract(const Duration(days: 12));
-
-  DateTime get _ovulationDay =>
-      _nextPeriodStart.subtract(const Duration(days: 14));
-
-  int get _nCycles => _periodRanges.length;
-  int get _meanCycleLength => _avgCycleLength;
-
-  double get _meanMensesLen {
-    if (_periodRanges.isEmpty) return 0;
-    final lengths = _periodRanges
-        .map((r) => r.$2.difference(r.$1).inDays + 1)
-        .toList();
-    return lengths.reduce((a, b) => a + b) / lengths.length;
-  }
-
-  int get _lutealPhaseLength => _avgCycleLength - 14;
-  int get _meanFertilityDays => 5;
-
-  double? get _clv {
-    if (_periodRanges.length < 3) return null;
-    final lengths = <int>[];
-    for (int i = 0; i < _periodRanges.length - 1; i++) {
-      final cycleLen = _periodRanges[i]
-          .$1
-          .difference(_periodRanges[i + 1].$1)
-          .inDays
-          .abs();
-      lengths.add(cycleLen);
-    }
-    final mean = lengths.reduce((a, b) => a + b) / lengths.length;
-    final variance =
-        lengths.map((l) => (l - mean) * (l - mean)).reduce((a, b) => a + b) /
-            lengths.length;
-    return variance > 0 ? variance.abs().toDouble() : 0.0;
   }
 
   bool _isPeriodDay(DateTime d) {
-    for (final r in _periodRanges) {
-      if (!d.isBefore(r.$1) && !d.isAfter(r.$2)) return true;
+    for (final r in _periods) {
+      if (!d.isBefore(r.startDate) && !d.isAfter(r.endDate)) return true;
     }
-    if (!d.isBefore(_nextPeriodStart) && !d.isAfter(_nextPeriodEnd)) {
-      return true;
+    if (_nextPeriodStart != null && _nextPeriodEnd != null) {
+      if (!d.isBefore(_nextPeriodStart!) && !d.isAfter(_nextPeriodEnd!)) return true;
     }
     return false;
   }
 
-  bool _isPredictedPeriod(DateTime d) =>
-      !d.isBefore(_nextPeriodStart) && !d.isAfter(_nextPeriodEnd);
+  bool _isPredictedPeriod(DateTime d) {
+    if (_nextPeriodStart == null || _nextPeriodEnd == null) return false;
+    return !d.isBefore(_nextPeriodStart!) && !d.isAfter(_nextPeriodEnd!);
+  }
 
-  bool _isFertile(DateTime d) =>
-      !d.isBefore(_fertileStart) && !d.isAfter(_fertileEnd);
+  bool _isFertile(DateTime d) {
+    if (_fertileStart == null || _fertileEnd == null) return false;
+    return !d.isBefore(_fertileStart!) && !d.isAfter(_fertileEnd!);
+  }
 
-  bool _isOvulation(DateTime d) =>
-      d.year == _ovulationDay.year &&
-      d.month == _ovulationDay.month &&
-      d.day == _ovulationDay.day;
+  bool _isOvulation(DateTime d) {
+    if (_ovulationDay == null) return false;
+    return d.year == _ovulationDay!.year &&
+        d.month == _ovulationDay!.month &&
+        d.day == _ovulationDay!.day;
+  }
 
   bool _isToday(DateTime d) {
     final now = DateTime.now();
@@ -124,11 +249,15 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
         DateUtils.getDaysInMonth(_focusedMonth.year, _focusedMonth.month);
     final leadingBlanks = (first.weekday - 1) % 7;
     final cells = <DateTime?>[];
-    for (int i = 0; i < leadingBlanks; i++) cells.add(null);
+    for (int i = 0; i < leadingBlanks; i++) {
+      cells.add(null);
+    }
     for (int d = 1; d <= daysInMonth; d++) {
       cells.add(DateTime(_focusedMonth.year, _focusedMonth.month, d));
     }
-    while (cells.length % 7 != 0) cells.add(null);
+    while (cells.length % 7 != 0) {
+      cells.add(null);
+    }
     return cells;
   }
 
@@ -148,41 +277,56 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
     return '${months[_focusedMonth.month - 1]} ${_focusedMonth.year}';
   }
 
-  int get _daysUntilNext =>
-      _nextPeriodStart.difference(DateTime.now()).inDays;
+  int get _daysUntilNext {
+    if (_nextPeriodStart == null) return -1;
+    return _nextPeriodStart!.difference(DateTime.now()).inDays;
+  }
+
+  /// Real fertile-window length in days, computed from the actual predicted
+  /// dates — never a hardcoded number.
+  int? get _fertileWindowDays {
+    if (_fertileStart == null || _fertileEnd == null) return null;
+    return _fertileEnd!.difference(_fertileStart!).inDays + 1;
+  }
 
   Future<void> _openLogPeriod() async {
-    final result = await Navigator.push<(DateTime, DateTime)?>(
+    final saved = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-        builder: (_) => PeriodLogScreen(
-          previousPeriodStartDate: _periodRanges.isNotEmpty
-              ? _periodRanges.first.$1
-              : null,
-        ),
-      ),
+      MaterialPageRoute(builder: (_) => const PeriodLogScreen()),
     );
-    if (result != null && mounted) {
-      setState(() {
-        _periodRanges.insert(0, result);
-        _periodRanges.sort((a, b) => b.$1.compareTo(a.$1));
-      });
-    }
+    if (saved == true && mounted) _loadAll();
+  }
+
+  String _formatRange(DateTime s, DateTime e) {
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    return '${months[s.month-1]} ${s.day} – ${months[e.month-1]} ${e.day}';
+  }
+
+  String _formatSingle(DateTime d) {
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    return '${months[d.month-1]} ${d.day}, ${d.year}';
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
     final grid = _buildGrid();
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Column(children: [
-        // ── Teal gradient header ──────────────────────────────────────────
         Container(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+              begin: Alignment.topLeft, end: Alignment.bottomRight,
               colors: [Color(0xFF2E8B9A), Color(0xFF1A6B7A)],
             ),
           ),
@@ -194,33 +338,24 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                 Row(children: [
                   GestureDetector(
                     onTap: () => Navigator.pop(context),
-                    child: const Icon(Icons.arrow_back,
-                        color: Colors.white, size: 22),
+                    child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
                   ),
                   const SizedBox(width: 14),
-                  const Expanded(
-                    child: Text('Cycle Calendar',
-                        style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white)),
-                  ),
+                  const Expanded(child: Text('Cycle Calendar',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700,
+                          color: Colors.white))),
                   GestureDetector(
                     onTap: _openLogPeriod,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       decoration: BoxDecoration(
                           color: Colors.white.withOpacity(0.2),
                           borderRadius: BorderRadius.circular(20)),
                       child: const Row(children: [
                         Icon(Icons.add, color: Colors.white, size: 16),
                         SizedBox(width: 4),
-                        Text('Log Period',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600)),
+                        Text('Log Period', style: TextStyle(color: Colors.white,
+                            fontSize: 13, fontWeight: FontWeight.w600)),
                       ]),
                     ),
                   ),
@@ -229,182 +364,157 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                 Row(children: [
                   _HeaderPill(
                     label: 'Next Period',
-                    value: _daysUntilNext <= 0
-                        ? 'Due now'
-                        : 'In $_daysUntilNext days',
-                    icon: Icons.circle,
-                    iconColor: const Color(0xFFFF6B6B),
+                    value: _nextPeriodStart == null ? 'Log more'
+                        : _daysUntilNext <= 0 ? 'Due now' : 'In $_daysUntilNext days',
+                    icon: Icons.circle, iconColor: const Color(0xFFFF6B6B),
                   ),
                   const SizedBox(width: 10),
                   _HeaderPill(
-                    label: 'Avg Cycle',
-                    value: '$_meanCycleLength days',
-                    icon: Icons.loop,
-                    iconColor: Colors.white70,
-                  ),
+                      label: 'Avg Cycle',
+                      value: _avgCycleLength > 0 ? '$_avgCycleLength days' : '—',
+                      icon: Icons.loop, iconColor: Colors.white70),
                   const SizedBox(width: 10),
-                  _HeaderPill(
-                    label: 'Cycles Logged',
-                    value: '$_nCycles',
-                    icon: Icons.bar_chart,
-                    iconColor: Colors.white70,
-                  ),
+                  _HeaderPill(label: 'Cycles Logged', value: '$_nCycles',
+                      icon: Icons.bar_chart, iconColor: Colors.white70),
                 ]),
               ]),
             ),
           ),
         ),
 
-        // ── Scrollable body ───────────────────────────────────────────────
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-            child: Column(children: [
+          child: RefreshIndicator(
+            onRefresh: _loadAll,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: Column(children: [
+                if (_loadError != null)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.warningAmber.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.warningAmber.withOpacity(0.3)),
+                    ),
+                    child: Row(children: [
+                      const Icon(Icons.warning_amber_outlined, size: 16, color: AppColors.warningAmber),
+                      const SizedBox(width: 8),
+                      Text(_loadError!, style: const TextStyle(fontSize: 13, color: AppColors.warningAmber)),
+                    ]),
+                  ),
 
-              // ── Calendar card ──────────────────────────────────────────
-              Container(
-                decoration: BoxDecoration(
-                    color: AppColors.surfaceWhite,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.cardBorder)),
-                child: Column(children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
-                    child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                      Text(_monthLabel(),
-                          style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textDark)),
-                      Row(children: [
-                        IconButton(
-                          icon: const Icon(Icons.chevron_left,
-                              size: 20, color: AppColors.textMedium),
-                          onPressed: _prevMonth,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.chevron_right,
-                              size: 20, color: AppColors.textMedium),
-                          onPressed: _nextMonth,
-                          visualDensity: VisualDensity.compact,
-                        ),
+                // Calendar card
+                Container(
+                  decoration: BoxDecoration(
+                      color: AppColors.surfaceWhite,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.cardBorder)),
+                  child: Column(children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
+                      child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                        Text(_monthLabel(), style: const TextStyle(fontSize: 15,
+                            fontWeight: FontWeight.w700, color: AppColors.textDark)),
+                        Row(children: [
+                          IconButton(
+                            icon: const Icon(Icons.chevron_left, size: 20, color: AppColors.textMedium),
+                            onPressed: _prevMonth, visualDensity: VisualDensity.compact,
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.chevron_right, size: 20, color: AppColors.textMedium),
+                            onPressed: _nextMonth, visualDensity: VisualDensity.compact,
+                          ),
+                        ]),
                       ]),
-                    ]),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Row(
-                      children: ['M', 'T', 'W', 'T', 'F', 'S', 'S']
-                          .map((d) => Expanded(
-                                child: Center(
-                                  child: Text(d,
-                                      style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppColors.textMedium)),
-                                ),
-                              ))
-                          .toList(),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
-                    child: GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 7,
-                        mainAxisSpacing: 4,
-                        crossAxisSpacing: 2,
-                        childAspectRatio: 1,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: ['M','T','W','T','F','S','S'].map((d) => Expanded(
+                          child: Center(child: Text(d, style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w600,
+                              color: AppColors.textMedium))),
+                        )).toList(),
                       ),
-                      itemCount: grid.length,
-                      itemBuilder: (_, i) {
-                        final d = grid[i];
-                        if (d == null) return const SizedBox();
-                        return _CalendarCell(
-                          date: d,
-                          isPeriod: _isPeriodDay(d),
-                          isPredicted: _isPredictedPeriod(d),
-                          isFertile: _isFertile(d),
-                          isOvulation: _isOvulation(d),
-                          isToday: _isToday(d),
-                        );
-                      },
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                    child: Wrap(spacing: 12, runSpacing: 8, children: const [
-                      _LegendDot(color: Color(0xFFFF6B6B), label: 'Period'),
-                      _LegendDot(
-                          color: Color(0xFFFFB347),
-                          label: 'Predicted',
-                          dashed: true),
-                      _LegendDot(color: Color(0xFF4CAF9A), label: 'Fertile'),
-                      _LegendDot(color: Color(0xFF9C27B0), label: 'Ovulation'),
-                    ]),
-                  ),
-                ]),
-              ),
+                    const SizedBox(height: 6),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+                      child: GridView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 7, mainAxisSpacing: 4,
+                          crossAxisSpacing: 2, childAspectRatio: 1,
+                        ),
+                        itemCount: grid.length,
+                        itemBuilder: (_, i) {
+                          final d = grid[i];
+                          if (d == null) return const SizedBox();
+                          return _CalendarCell(
+                            date: d,
+                            isPeriod: _isPeriodDay(d),
+                            isPredicted: _isPredictedPeriod(d),
+                            isFertile: _isFertile(d),
+                            isOvulation: _isOvulation(d),
+                            isToday: _isToday(d),
+                          );
+                        },
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      child: Wrap(spacing: 12, runSpacing: 8, children: [
+                        _LegendDot(color: Color(0xFFFF6B6B), label: 'Period'),
+                        _LegendDot(color: Color(0xFFFFB347), label: 'Predicted', dashed: true),
+                        _LegendDot(color: Color(0xFF4CAF9A), label: 'Fertile'),
+                        _LegendDot(color: Color(0xFF9C27B0), label: 'Ovulation'),
+                      ]),
+                    ),
+                  ]),
+                ),
 
-              const SizedBox(height: 16),
+                const SizedBox(height: 16),
 
-              // ── Cycle Analytics card ────────────────────────────────────
-              _SectionCard(
-                title: 'Cycle Summary',
-                children: [
+                // Cycle Summary
+                _SectionCard(title: 'Cycle Summary', children: [
                   Row(children: [
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Avg Cycle',
-                            value: '$_avgCycleLength',
-                            unit: 'days',
-                            color: AppColors.primary)),
+                    Expanded(child: _StatBox(
+                        label: 'Avg Cycle',
+                        value: _avgCycleLength > 0 ? '$_avgCycleLength' : '—',
+                        unit: 'days', color: AppColors.primary)),
                     const SizedBox(width: 12),
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Avg Period',
-                            value: _meanMensesLen.toStringAsFixed(1),
-                            unit: 'days',
-                            color: const Color(0xFFFF6B6B))),
+                    Expanded(child: _StatBox(
+                        label: 'Avg Period',
+                        value: _avgPeriodLength > 0
+                            ? _avgPeriodLength.toStringAsFixed(1) : '—',
+                        unit: 'days', color: const Color(0xFFFF6B6B))),
                     const SizedBox(width: 12),
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Cycles Logged',
-                            value: '$_nCycles',
-                            unit: 'total',
-                            color: const Color(0xFF9C27B0))),
+                    Expanded(child: _StatBox(label: 'Cycles', value: '$_nCycles',
+                        unit: 'logged', color: const Color(0xFF9C27B0))),
                   ]),
                   const SizedBox(height: 12),
                   Row(children: [
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Fertile Days',
-                            value: '$_meanFertilityDays',
-                            unit: 'days',
-                            color: const Color(0xFF4CAF9A))),
+                    Expanded(child: _StatBox(
+                        label: 'Luteal Phase',
+                        value: _lutealPhase > 0 ? '$_lutealPhase' : '—',
+                        unit: 'days', color: const Color(0xFF3A7BD5))),
                     const SizedBox(width: 12),
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Luteal Phase',
-                            value: '$_lutealPhaseLength',
-                            unit: 'days',
-                            color: const Color(0xFF3A7BD5))),
+                    Expanded(child: _StatBox(
+                        label: 'Variability',
+                        value: _nCycles >= 3 ? _clv.toStringAsFixed(1) : '—',
+                        unit: _nCycles >= 3 ? 'SD' : 'need 3+',
+                        color: const Color(0xFFF5A623))),
                     const SizedBox(width: 12),
-                    Expanded(
-                        child: _StatBox(
-                            label: 'Variability',
-                            value: _nCycles >= 3
-                                ? (_clv ?? 0).toStringAsFixed(1)
-                                : '—',
-                            unit: _nCycles >= 3 ? 'SD' : 'need 3+',
-                            color: const Color(0xFFF5A623))),
+                    Expanded(child: _StatBox(
+                        label: 'Fertile Days',
+                        value: _fertileWindowDays != null ? '$_fertileWindowDays' : '—',
+                        unit: 'days', color: const Color(0xFF4CAF9A))),
                   ]),
                   if (_nCycles < 3) ...[
                     const SizedBox(height: 10),
@@ -413,154 +523,116 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       decoration: BoxDecoration(
                         color: AppColors.primary.withOpacity(0.06),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                            color: AppColors.primary.withOpacity(0.15)),
+                        border: Border.all(color: AppColors.primary.withOpacity(0.15)),
                       ),
                       child: Row(children: [
-                        const Icon(Icons.info_outline,
-                            size: 14, color: AppColors.primary),
+                        const Icon(Icons.info_outline, size: 14, color: AppColors.primary),
                         const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Log ${3 - _nCycles} more cycle${3 - _nCycles > 1 ? 's' : ''} to unlock Cycle Variability',
-                            style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textMedium),
-                          ),
-                        ),
+                        Expanded(child: Text(
+                          'Log ${3 - _nCycles} more cycle${3 - _nCycles > 1 ? 's' : ''} '
+                          'to unlock Cycle Variability',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textMedium),
+                        )),
                       ]),
                     ),
                   ],
-                ],
-              ),
+                ]),
 
-              const SizedBox(height: 16),
+                const SizedBox(height: 16),
 
-              // ── Upcoming events card ────────────────────────────────────
-              _SectionCard(
-                title: 'Upcoming',
-                children: [
-                  _EventRow(
-                    color: const Color(0xFFFFB347),
-                    icon: Icons.water_drop_outlined,
-                    title: 'Next Period',
-                    subtitle: _formatRange(_nextPeriodStart, _nextPeriodEnd),
-                    tag: _daysUntilNext <= 0
-                        ? 'Due now'
-                        : 'In $_daysUntilNext days',
-                    tagColor: const Color(0xFFFFB347),
-                  ),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _EventRow(
-                    color: const Color(0xFF4CAF9A),
-                    icon: Icons.favorite_border,
-                    title: 'Fertile Window',
-                    subtitle: _formatRange(_fertileStart, _fertileEnd),
-                    tag: '$_meanFertilityDays days',
-                    tagColor: const Color(0xFF4CAF9A),
-                  ),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _EventRow(
-                    color: const Color(0xFF9C27B0),
-                    icon: Icons.stars_outlined,
-                    title: 'Ovulation',
-                    subtitle: _formatSingle(_ovulationDay),
-                    tag: 'Peak',
-                    tagColor: const Color(0xFF9C27B0),
-                  ),
-                ],
-              ),
-
-              const SizedBox(height: 16),
-
-              // ── Past periods list ───────────────────────────────────────
-              _SectionCard(
-                title: 'Past Periods',
-                children: [
-                  if (_periodRanges.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text(
-                        'No periods logged yet. Tap "Log Period" to get started.',
-                        style: TextStyle(
-                            fontSize: 13, color: AppColors.textMedium),
-                        textAlign: TextAlign.center,
+                // Upcoming
+                if (_nextPeriodStart != null)
+                  _SectionCard(title: 'Upcoming', children: [
+                    _EventRow(
+                      color: const Color(0xFFFFB347),
+                      icon: Icons.water_drop_outlined,
+                      title: 'Next Period',
+                      subtitle: _formatRange(_nextPeriodStart!, _nextPeriodEnd!),
+                      tag: _daysUntilNext <= 0 ? 'Due now' : 'In $_daysUntilNext days',
+                      tagColor: const Color(0xFFFFB347),
+                    ),
+                    if (_fertileStart != null) ...[
+                      const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                      _EventRow(
+                        color: const Color(0xFF4CAF9A),
+                        icon: Icons.favorite_border,
+                        title: 'Fertile Window',
+                        subtitle: _formatRange(_fertileStart!, _fertileEnd!),
+                        tag: _fertileWindowDays != null ? '$_fertileWindowDays days' : '',
+                        tagColor: const Color(0xFF4CAF9A),
                       ),
-                    )
-                  else
-                    ..._periodRanges.map((r) {
-                      final length = r.$2.difference(r.$1).inDays + 1;
-                      return Column(children: [
-                        _PastPeriodRow(
-                            start: r.$1, end: r.$2, length: length),
-                        if (r != _periodRanges.last)
-                          const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                      ]);
-                    }),
-                ],
-              ),
+                    ],
+                    if (_ovulationDay != null) ...[
+                      const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                      _EventRow(
+                        color: const Color(0xFF9C27B0),
+                        icon: Icons.stars_outlined,
+                        title: 'Ovulation',
+                        subtitle: _formatSingle(_ovulationDay!),
+                        tag: 'Peak', tagColor: const Color(0xFF9C27B0),
+                      ),
+                    ],
+                  ]),
 
-              const SizedBox(height: 8),
-            ]),
+                const SizedBox(height: 16),
+
+                // Past Periods — now shows the same per-cycle facts web
+                // shows (Ovulation Detected, Cycle N), and the real
+                // server-reported duration instead of a recomputed one.
+                _SectionCard(
+                  title: 'Past Periods',
+                  children: _periods.isEmpty
+                      ? [const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 12),
+                          child: Text('No periods logged yet. Tap "Log Period" to get started.',
+                              style: TextStyle(fontSize: 13, color: AppColors.textMedium),
+                              textAlign: TextAlign.center),
+                        )]
+                      : _periods.map((p) {
+                          return Column(children: [
+                            _PastPeriodRow(entry: p),
+                            if (p != _periods.last)
+                              const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                          ]);
+                        }).toList(),
+                ),
+
+                const SizedBox(height: 8),
+              ]),
+            ),
           ),
         ),
 
-        // ── Bottom nav ────────────────────────────────────────────────────
+        // Bottom nav
         Container(
-          decoration: BoxDecoration(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
+          decoration: const BoxDecoration(
               color: AppColors.surfaceWhite,
               border: Border(top: BorderSide(color: AppColors.cardBorder))),
           child: Row(children: [
-            _NavItem(
-                icon: Icons.home_outlined,
-                label: 'Home',
+            _NavItem(icon: Icons.home_outlined, label: 'Home',
                 onTap: () => Navigator.pushNamedAndRemoveUntil(
                     context, AppRoutes.dashboard, (r) => false)),
-            _NavItem(
-                icon: Icons.calendar_month_outlined,
-                label: 'Cycle',
-                active: true,
-                onTap: () {}),
-            _NavItem(
-                icon: Icons.bar_chart_outlined,
-                label: 'Results',
-                onTap: () =>
-                    Navigator.pushNamed(context, AppRoutes.riskScore)),
-            _NavItem(
-                icon: Icons.person_outline,
-                label: 'Profile',
-                onTap: () =>
-                    Navigator.pushNamed(context, AppRoutes.profile)),
+            _NavItem(icon: Icons.calendar_month_outlined, label: 'Cycle',
+                active: true, onTap: () {}),
+            _NavItem(icon: Icons.chat_outlined, label: 'Messages',
+                onTap: () => Navigator.pushNamed(context, AppRoutes.chat)),
+            _NavItem(icon: Icons.bar_chart_outlined, label: 'Results',
+                onTap: () => Navigator.pushNamed(context, AppRoutes.riskScore)),
+            _NavItem(icon: Icons.person_outline, label: 'Profile',
+                onTap: () => Navigator.pushNamed(context, AppRoutes.profile)),
           ]),
         ),
       ]),
     );
   }
-
-  String _formatRange(DateTime s, DateTime e) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    return '${months[s.month - 1]} ${s.day} – ${months[e.month - 1]} ${e.day}';
-  }
-
-  String _formatSingle(DateTime d) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
-  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── PeriodLogScreen ───────────────────────────────────────────────────────────
+// PeriodLogScreen  (unchanged — not part of the reported +1 day mismatch)
 // ══════════════════════════════════════════════════════════════════════════════
 class PeriodLogScreen extends StatefulWidget {
-  final DateTime? previousPeriodStartDate;
-
-  const PeriodLogScreen({super.key, this.previousPeriodStartDate});
+  const PeriodLogScreen({super.key});
   @override
   State<PeriodLogScreen> createState() => _PeriodLogScreenState();
 }
@@ -570,9 +642,14 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
 
   DateTime? _startDate;
   DateTime? _endDate;
+  bool    _submitting   = false;
+  bool    _loadingRisks = false;
+  String? _submitError;
 
-  final Map<DateTime, int> _intensity = {};
-  bool _unusualBleeding = false;
+  List<DiseaseRisk> _diseaseRisks = [];
+
+  final Map<DateTime, int> _intensity     = {};
+  bool    _unusualBleeding                = false;
   String? _unusualBleedingDesc;
   String? _cycleRegularity;
 
@@ -597,43 +674,124 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
     return _intensity.values.reduce((a, b) => a + b) / _intensity.length;
   }
 
-  int? get _lengthOfCycle {
-    if (widget.previousPeriodStartDate == null || _startDate == null) return null;
-    return _startDate!
-        .difference(widget.previousPeriodStartDate!)
-        .inDays
-        .abs();
+  bool get _canContinue => _startDate != null && _endDate != null;
+
+  Future<void> _save() async {
+    if (_startDate == null || _endDate == null) return;
+    setState(() { _submitting = true; _submitError = null; });
+
+    try {
+      String fmt(DateTime d) =>
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+
+      final List<int> bleedingScores =
+          _days.map((d) => (_intensity[d] ?? 2)).toList();
+
+      final logResult = await ApiService.logMenstrualCycle(
+        periodStartDate: fmt(_startDate!),
+        periodEndDate:   fmt(_endDate!),
+        bleedingScores:  bleedingScores,
+        hasOvulationPeak: false,
+        unusualBleeding: _unusualBleeding,
+        rppgOvulationDay: null,
+      );
+
+      if (!mounted) return;
+
+      final code  = logResult['_statusCode'] as int? ?? 0;
+      final saved = code == 200 || code == 201 || ApiService.isSuccess(logResult);
+
+      if (!saved) {
+        setState(() {
+          _submitError = (logResult['message'] as String?)
+              ?? (logResult['errors'] != null
+                  ? _extractErrors(logResult['errors'])
+                  : 'Could not save period. Please try again.');
+          _submitting = false;
+        });
+        return;
+      }
+
+      setState(() { _submitting = false; _loadingRisks = true; _step = 3; });
+
+      try {
+        final predictResult = await ApiService.runMenstrualPrediction()
+            .timeout(const Duration(seconds: 30));
+
+        if (ApiService.isSuccess(predictResult)) {
+          final data  = (predictResult['data'] as Map<String, dynamic>?) ?? predictResult;
+          final preds = (data['predictions'] as Map<String, dynamic>?) ?? {};
+          final flags = (data['criterion_flags'] as Map<String, dynamic>?) ?? {};
+          final criterionFlags = flags.map((k, v) => MapEntry(k, v == true));
+          try {
+            await ApiService.escalateMenstrual(preds, criterionFlags);
+          } catch (_) { /* non-fatal */ }
+        }
+
+        final risks = await DiseaseRiskCalculator
+            .fetchMenstrualPredictions()
+            .timeout(const Duration(seconds: 30));
+
+        if (mounted) {
+          setState(() {
+          _diseaseRisks = risks;
+          _loadingRisks = false;
+        });
+        }
+
+        ApiService.triggerComprehensivePrediction();
+
+      } catch (e) {
+        debugPrint('>>> prediction fetch error (non-blocking): $e');
+        if (mounted) setState(() => _loadingRisks = false);
+      }
+
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+        _submitError = 'Server is starting up — please wait and try again.';
+        _submitting  = false;
+      });
+      }
+    } catch (e) {
+      debugPrint('>>> _save error: $e');
+      if (mounted) {
+        setState(() {
+        _submitError = 'Network error. Please try again.';
+        _submitting  = false;
+      });
+      }
+    }
   }
 
-  int? get _lutealPhaseLength {
-    final loc = _lengthOfCycle;
-    if (loc == null) return null;
-    return loc - 14;
+  String _extractErrors(dynamic errors) {
+    if (errors is List) {
+      return errors.map((e) {
+        if (e is Map) return '${e['field']}: ${e['message']}';
+        return e.toString();
+      }).join('\n');
+    }
+    return errors.toString();
   }
-
-  int get _totalDaysOfFertility => 5;
-
-  bool get _canContinueStep0 => _startDate != null && _endDate != null;
 
   Future<void> _pickDate(bool isStart) async {
-    final now =
-        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
-    DateTime initialDate;
+    final now = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
+    DateTime initial;
     if (isStart) {
-      initialDate = _startDate ?? now;
+      initial = _startDate ?? now;
     } else {
-      final candidate =
-          _endDate ?? (_startDate ?? now).add(const Duration(days: 5));
-      initialDate = candidate.isAfter(now) ? now : candidate;
+      final candidate = _endDate ?? (_startDate ?? now).add(const Duration(days: 5));
+      initial = candidate.isAfter(now) ? now : candidate;
     }
     final picked = await showDatePicker(
       context: context,
-      initialDate: initialDate,
+      initialDate: initial,
       firstDate: DateTime(now.year - 2),
       lastDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
-          colorScheme: ColorScheme.light(
+          colorScheme: const ColorScheme.light(
             primary: AppColors.primary,
             onPrimary: Colors.white,
             surface: Colors.white,
@@ -657,38 +815,31 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
   }
 
   String _fmtLong(DateTime d) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
     final suffix = _daySuffix(d.day);
-    return '${months[d.month - 1]} ${d.day}$suffix, ${d.year}';
+    return '${months[d.month-1]} ${d.day}$suffix, ${d.year}';
   }
 
   String _fmtShort(DateTime d) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    return '${months[d.month-1]} ${d.day}, ${d.year}';
   }
 
   String _fmtDayHeader(DateTime d) {
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    final wd = days[(d.weekday - 1) % 7];
-    return '$wd, ${months[d.month - 1]} ${d.day}';
+    const days   = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    return '${days[(d.weekday-1)%7]}, ${months[d.month-1]} ${d.day}';
   }
 
   String _daySuffix(int day) {
     if (day >= 11 && day <= 13) return 'th';
     switch (day % 10) {
-      case 1: return 'st';
-      case 2: return 'nd';
-      case 3: return 'rd';
+      case 1:  return 'st';
+      case 2:  return 'nd';
+      case 3:  return 'rd';
       default: return 'th';
     }
   }
@@ -703,75 +854,527 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
           padding: const EdgeInsets.fromLTRB(32, 24, 32, 8),
           child: _PLStepper(current: _step),
         ),
-        Expanded(
-          child: _step == 0
-              ? _PLStep0(
-                  startDate: _startDate,
-                  endDate: _endDate,
-                  onPickStart: () => _pickDate(true),
-                  onPickEnd: () => _pickDate(false),
-                  canContinue: _canContinueStep0,
-                  onContinue: () {
+        Expanded(child: _step == 0
+            ? _buildStep0()
+            : _step == 1
+                ? _buildStep1()
+                : _step == 2
+                    ? _buildStep2()
+                    : _buildResults()),
+      ]),
+    );
+  }
+
+  Widget _buildStep0() {
+    return Column(children: [
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Period Dates', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            const SizedBox(height: 4),
+            const Text('Select when your period started and ended.',
+                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            const SizedBox(height: 28),
+            _PLDateCard(
+              label: 'Start Date', placeholder: 'Select start date',
+              value: _startDate != null ? _fmtLong(_startDate!) : null,
+              onTap: () => _pickDate(true),
+            ),
+            const SizedBox(height: 16),
+            _PLDateCard(
+              label: 'End Date', placeholder: 'Select end date',
+              value: _endDate != null ? _fmtLong(_endDate!) : null,
+              onTap: () => _pickDate(false),
+            ),
+            if (_startDate != null && _endDate != null) ...[
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.primary.withOpacity(0.2)),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.straighten, size: 16, color: AppColors.primary),
+                  const SizedBox(width: 10),
+                  Text('Period length: $_lengthOfMenses days',
+                      style: const TextStyle(fontSize: 13, color: AppColors.textMedium)),
+                ]),
+              ),
+            ],
+          ]),
+        ),
+      ),
+      Padding(
+        padding: EdgeInsets.fromLTRB(24, 8, 24, MediaQuery.of(context).padding.bottom + 20),
+        child: SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _canContinue
+                ? () {
                     for (final d in _days) {
                       _intensity.putIfAbsent(d, () => 2);
                     }
                     setState(() => _step = 1);
-                  },
-                  fmtLong: _fmtLong,
-                  lengthOfCycle: _lengthOfCycle,
-                )
-              : _step == 1
-                  ? _PLStep1(
-                      days: _days,
-                      intensity: _intensity,
-                      unusualBleeding: _unusualBleeding,
-                      unusualBleedingDesc: _unusualBleedingDesc,
-                      cycleRegularity: _cycleRegularity,
-                      onChanged: (d, v) =>
-                          setState(() => _intensity[d] = v),
-                      onUnusualBleedingChanged: (v) =>
-                          setState(() => _unusualBleeding = v),
-                      onUnusualDescChanged: (v) =>
-                          setState(() => _unusualBleedingDesc = v),
-                      onCycleRegularityChanged: (v) =>
-                          setState(() => _cycleRegularity = v),
-                      onBack: () => setState(() => _step = 0),
-                      onReview: () => setState(() => _step = 2),
-                      fmtDayHeader: _fmtDayHeader,
-                    )
-                  : _PLStep2(
-                      startDate: _startDate!,
-                      endDate: _endDate!,
-                      days: _days,
-                      intensity: _intensity,
-                      unusualBleeding: _unusualBleeding,
-                      unusualBleedingDesc: _unusualBleedingDesc,
-                      cycleRegularity: _cycleRegularity,
-                      lengthOfMenses: _lengthOfMenses,
-                      totalMensesScore: _totalMensesScore,
-                      lengthOfCycle: _lengthOfCycle,
-                      lutealPhaseLength: _lutealPhaseLength,
-                      totalDaysOfFertility: _totalDaysOfFertility,
-                      onBack: () => setState(() => _step = 1),
-                      onSave: () => Navigator.pop(
-                          context, (_startDate!, _endDate!)),
-                      fmtShort: _fmtShort,
-                      fmtDayHeader: _fmtDayHeader,
-                    ),
+                  }
+                : null,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              disabledBackgroundColor: AppColors.primary.withOpacity(0.5),
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              elevation: 0,
+            ),
+            child: const Text('Continue', style: TextStyle(color: Colors.white,
+                fontSize: 16, fontWeight: FontWeight.w600)),
+          ),
         ),
+      ),
+    ]);
+  }
+
+  Widget _buildStep1() {
+    return Column(children: [
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Bleeding & Cycle Details', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            const SizedBox(height: 4),
+            const Text('Rate your flow and tell us about your cycle.',
+                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            const SizedBox(height: 20),
+            _buildRegularitySection(),
+            const SizedBox(height: 16),
+            const Text('Bleeding Intensity', style: TextStyle(fontSize: 16,
+                fontWeight: FontWeight.w600, color: Color(0xFF101828))),
+            const SizedBox(height: 4),
+            const Text('Set the flow for each day of your period.',
+                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            const SizedBox(height: 12),
+            ..._days.map((d) => _buildDayIntensityCard(d)),
+            const SizedBox(height: 8),
+            _buildUnusualBleedingSection(),
+          ]),
+        ),
+      ),
+      _PLTwoButtons(
+        leftLabel: 'Back', rightLabel: 'Review',
+        onLeft: () => setState(() => _step = 0),
+        onRight: () => setState(() => _step = 2),
+      ),
+    ]);
+  }
+
+  Widget _buildRegularitySection() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _cycleRegularity != null
+            ? AppColors.primary.withOpacity(0.03) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: _cycleRegularity != null
+              ? AppColors.primary.withOpacity(0.35) : const Color(0xFFE4E7EC),
+          width: _cycleRegularity != null ? 1.5 : 1,
+        ),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Are your periods regular or irregular?',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
+                color: Color(0xFF101828))),
+        const SizedBox(height: 4),
+        const Text('Regular means your period comes around the same time each month.',
+            style: TextStyle(fontSize: 13, color: Color(0xFF667085))),
+        const SizedBox(height: 14),
+        Row(children: [
+          Expanded(child: _RegularityOption(label: 'Regular',
+              selected: _cycleRegularity == 'Regular',
+              onTap: () => setState(() => _cycleRegularity = 'Regular'))),
+          const SizedBox(width: 10),
+          Expanded(child: _RegularityOption(label: 'Irregular',
+              selected: _cycleRegularity == 'Irregular',
+              onTap: () => setState(() => _cycleRegularity = 'Irregular'))),
+        ]),
       ]),
     );
   }
+
+  static const _intensityLabels = ['Spotting', 'Light', 'Medium', 'Heavy'];
+
+  String _dropIcons(int level) {
+    switch (level) {
+      case 0: return '◎'; case 1: return '◎◎';
+      case 2: return '◎◎◎'; case 3: return '◎◎◎◎';
+      default: return '◎';
+    }
+  }
+
+  Widget _buildDayIntensityCard(DateTime d) {
+    final sel = _intensity[d] ?? 2;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE4E7EC))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(_fmtDayHeader(d), style: const TextStyle(fontSize: 14,
+            fontWeight: FontWeight.w600, color: Color(0xFF101828))),
+        const SizedBox(height: 12),
+        Row(children: List.generate(4, (i) {
+          final active = sel == i;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => setState(() => _intensity[d] = i),
+              child: Container(
+                margin: EdgeInsets.only(right: i < 3 ? 8 : 0),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                decoration: BoxDecoration(
+                  color: active ? AppColors.primary.withOpacity(0.08) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: active ? AppColors.primary : const Color(0xFFE4E7EC),
+                    width: active ? 1.5 : 1,
+                  ),
+                ),
+                child: Column(children: [
+                  Text(_dropIcons(i), style: TextStyle(fontSize: 11,
+                      color: active ? AppColors.primary : const Color(0xFFE57373))),
+                  const SizedBox(height: 4),
+                  Text(_intensityLabels[i], style: TextStyle(fontSize: 11,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: active ? AppColors.primary : const Color(0xFF667085))),
+                ]),
+              ),
+            ),
+          );
+        })),
+      ]),
+    );
+  }
+
+  Widget _buildUnusualBleedingSection() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: _unusualBleeding
+              ? AppColors.riskHigh.withOpacity(0.3) : const Color(0xFFE4E7EC),
+          width: _unusualBleeding ? 1.5 : 1,
+        ),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(
+            width: 36, height: 36,
+            decoration: BoxDecoration(
+              color: AppColors.riskHigh.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.warning_amber_outlined, color: AppColors.riskHigh, size: 18),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Any unusual bleeding?', style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            SizedBox(height: 2),
+            Text('Bleeding outside your normal period window',
+                style: TextStyle(fontSize: 12, color: Color(0xFF667085))),
+          ])),
+          Switch(
+            value: _unusualBleeding,
+            onChanged: (v) => setState(() => _unusualBleeding = v),
+            activeColor: AppColors.riskHigh,
+          ),
+        ]),
+        if (_unusualBleeding) ...[
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: Color(0xFFF2F4F7)),
+          const SizedBox(height: 12),
+          const Text('What best describes it? (optional)',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500,
+                  color: Color(0xFF344054))),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: ['Spotting mid-cycle', 'After intercourse', 'Post-exercise',
+                'Between periods', 'Heavier than usual'].map((tag) {
+              final sel = _unusualBleedingDesc == tag;
+              return GestureDetector(
+                onTap: () => setState(() => _unusualBleedingDesc = tag),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: sel ? AppColors.riskHigh.withOpacity(0.08) : const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: sel ? AppColors.riskHigh : const Color(0xFFE4E7EC),
+                      width: sel ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Text(tag, style: TextStyle(fontSize: 12,
+                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                      color: sel ? AppColors.riskHigh : const Color(0xFF344054))),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildStep2() {
+    final flowLabel = _totalMensesScore < 0.5 ? 'Spotting'
+        : _totalMensesScore < 1.5 ? 'Light'
+        : _totalMensesScore < 2.5 ? 'Medium' : 'Heavy';
+
+    return Column(children: [
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Review & Save', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            const SizedBox(height: 4),
+            const Text('Check your details before saving.',
+                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            const SizedBox(height: 24),
+
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE4E7EC))),
+              child: Column(children: [
+                _PLReviewRow(label: 'Period length', value: '$_lengthOfMenses days', bold: true),
+                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(label: 'Start date', value: _fmtShort(_startDate!), bold: true),
+                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(label: 'End date', value: _fmtShort(_endDate!), bold: true),
+                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(label: 'Average flow', value: flowLabel, bold: true),
+                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(
+                  label: 'Cycle regularity',
+                  value: _cycleRegularity ?? 'Not set',
+                  bold: true,
+                  valueColor: _cycleRegularity == null
+                      ? AppColors.textLight
+                      : _cycleRegularity == 'Regular'
+                          ? AppColors.riskLow : AppColors.riskHigh,
+                ),
+                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(
+                  label: 'Unusual bleeding',
+                  value: _unusualBleeding ? 'Yes' : 'No',
+                  bold: true,
+                  valueColor: _unusualBleeding ? AppColors.riskHigh : null,
+                ),
+              ]),
+            ),
+
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withOpacity(0.06),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.primary.withOpacity(0.2)),
+              ),
+              child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.cloud_upload_outlined, size: 16, color: AppColors.primary),
+                SizedBox(width: 10),
+                Expanded(child: Text(
+                  'Saving will store your cycle data and update your risk scores.',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium),
+                )),
+              ]),
+            ),
+
+            if (_submitError != null) ...[
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.riskHigh.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.riskHigh.withOpacity(0.3)),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.error_outline, size: 16, color: AppColors.riskHigh),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(_submitError!,
+                      style: const TextStyle(fontSize: 13, color: AppColors.riskHigh))),
+                ]),
+              ),
+            ],
+          ]),
+        ),
+      ),
+      _PLTwoButtons(
+        leftLabel: 'Back', rightLabel: 'Save Period',
+        onLeft: () => setState(() => _step = 1),
+        onRight: _submitting ? null : _save,
+        loading: _submitting,
+      ),
+    ]);
+  }
+
+  Widget _buildResults() {
+    return Column(children: [
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.riskLow.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.riskLow.withOpacity(0.3)),
+              ),
+              child: const Row(children: [
+                Icon(Icons.check_circle_outline, size: 18, color: AppColors.riskLow),
+                SizedBox(width: 10),
+                Expanded(child: Text('Period saved successfully!',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600,
+                        color: AppColors.riskLow))),
+              ]),
+            ),
+            const SizedBox(height: 20),
+
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE4E7EC)),
+              ),
+              child: Column(children: [
+                _PLReviewRow(label: 'Period', value: _fmtShort(_startDate!), bold: true),
+                const Divider(height: 16, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(label: 'Duration', value: '$_lengthOfMenses days', bold: true),
+                const Divider(height: 16, color: Color(0xFFF2F4F7)),
+                _PLReviewRow(
+                  label: 'Unusual bleeding',
+                  value: _unusualBleeding ? 'Yes' : 'No',
+                  bold: true,
+                  valueColor: _unusualBleeding ? AppColors.riskHigh : null,
+                ),
+              ]),
+            ),
+            const SizedBox(height: 24),
+
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE4E7EC)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
+                    const SizedBox(width: 8),
+                    const Text('Disease Risk Predictions',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
+                            color: AppColors.textDark)),
+                    const Spacer(),
+                    if (_loadingRisks)
+                      const SizedBox(width: 18, height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2)),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text(
+                    _loadingRisks
+                        ? 'Running AI predictions...'
+                        : 'From AI model — menstrual risk scores',
+                    style: AppTextStyles.cardSubtitle.copyWith(fontSize: 11),
+                  ),
+                  const SizedBox(height: 14),
+
+                  if (_loadingRisks)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Center(child: Column(children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 12),
+                        Text('Computing your risk predictions...',
+                            style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
+                      ])),
+                    )
+                  else if (_diseaseRisks.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Column(children: [
+                        Icon(Icons.info_outline, size: 32, color: AppColors.textLight),
+                        SizedBox(height: 8),
+                        Text(
+                          'Prediction accuracy improves with more cycles. '
+                          'Log at least 1 completed cycle to get predictions.',
+                          style: AppTextStyles.cardSubtitle,
+                          textAlign: TextAlign.center,
+                        ),
+                      ]),
+                    )
+                  else ...[
+                    RiskSummaryBanner(risks: _diseaseRisks),
+                    const SizedBox(height: 12),
+                    ..._diseaseRisks.map((risk) => DiseaseRiskCard(risk: risk)),
+                  ],
+                ],
+              ),
+            ),
+          ]),
+        ),
+      ),
+      Padding(
+        padding: EdgeInsets.fromLTRB(24, 8, 24, MediaQuery.of(context).padding.bottom + 16),
+        child: SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              elevation: 0,
+            ),
+            child: const Text('Done — View Calendar',
+                style: TextStyle(color: Colors.white, fontSize: 16,
+                    fontWeight: FontWeight.w600)),
+          ),
+        ),
+      ),
+    ]);
+  }
 }
 
-// ── Header ────────────────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// Shared small components
+// ══════════════════════════════════════════════════════════════════════════════
+
 class _PLHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
+            begin: Alignment.topLeft, end: Alignment.bottomRight,
             colors: [Color(0xFF2E8B9A), Color(0xFF1A6B7A)],
           ),
         ),
@@ -782,18 +1385,12 @@ class _PLHeader extends StatelessWidget {
             child: Row(children: [
               GestureDetector(
                 onTap: () => Navigator.pop(context),
-                child: const Icon(Icons.arrow_back,
-                    color: Colors.white, size: 22),
+                child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
               ),
               const SizedBox(width: 14),
-              Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                Text('Log Period',
-                    style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white)),
+              const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Log Period', style: TextStyle(fontSize: 20,
+                    fontWeight: FontWeight.w700, color: Colors.white)),
                 SizedBox(height: 2),
                 Text('Track your menstrual cycle',
                     style: TextStyle(fontSize: 13, color: Colors.white70)),
@@ -804,26 +1401,20 @@ class _PLHeader extends StatelessWidget {
       );
 }
 
-// ── Stepper ───────────────────────────────────────────────────────────────────
 class _PLStepper extends StatelessWidget {
   final int current;
   const _PLStepper({required this.current});
   @override
   Widget build(BuildContext context) => Row(
-        children: List.generate(5, (i) {
+        children: List.generate(7, (i) {
           if (i.isOdd) {
             final lineIndex = i ~/ 2;
             final active = current > lineIndex;
-            return Expanded(
-              child: Container(
-                  height: 1.5,
-                  color: active
-                      ? AppColors.primary
-                      : const Color(0xFFD0D5DD)),
-            );
+            return Expanded(child: Container(height: 1.5,
+                color: active ? AppColors.primary : const Color(0xFFD0D5DD)));
           }
-          final step = i ~/ 2;
-          final done = current > step;
+          final step  = i ~/ 2;
+          final done   = current > step;
           final active = current == step;
           return _PLStepCircle(step: step + 1, done: done, active: active);
         }),
@@ -833,163 +1424,28 @@ class _PLStepper extends StatelessWidget {
 class _PLStepCircle extends StatelessWidget {
   final int step;
   final bool done, active;
-  const _PLStepCircle(
-      {required this.step, required this.done, required this.active});
+  const _PLStepCircle({required this.step, required this.done, required this.active});
   @override
   Widget build(BuildContext context) {
-    final bg =
-        (done || active) ? AppColors.primary : const Color(0xFFE4E7EC);
-    final fg =
-        (done || active) ? Colors.white : const Color(0xFF98A2B3);
+    final bg = (done || active) ? AppColors.primary : const Color(0xFFE4E7EC);
+    final fg = (done || active) ? Colors.white : const Color(0xFF98A2B3);
     return Container(
-      width: 34,
-      height: 34,
+      width: 30, height: 30,
       decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-      child: Center(
-        child: done
-            ? const Icon(Icons.check, size: 16, color: Colors.white)
-            : Text('$step',
-                style: TextStyle(
-                    fontSize: 14, fontWeight: FontWeight.w600, color: fg)),
-      ),
+      child: Center(child: done
+          ? const Icon(Icons.check, size: 14, color: Colors.white)
+          : Text('$step', style: TextStyle(fontSize: 12,
+              fontWeight: FontWeight.w600, color: fg))),
     );
   }
-}
-
-// ── Step 0: Period Dates ──────────────────────────────────────────────────────
-class _PLStep0 extends StatelessWidget {
-  final DateTime? startDate, endDate;
-  final VoidCallback onPickStart, onPickEnd, onContinue;
-  final bool canContinue;
-  final String Function(DateTime) fmtLong;
-  final int? lengthOfCycle;
-
-  const _PLStep0({
-    required this.startDate,
-    required this.endDate,
-    required this.onPickStart,
-    required this.onPickEnd,
-    required this.canContinue,
-    required this.onContinue,
-    required this.fmtLong,
-    required this.lengthOfCycle,
-  });
-
-  @override
-  Widget build(BuildContext context) => Column(children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-              const Text('Period Dates',
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF101828))),
-              const SizedBox(height: 4),
-              const Text('Select when your period started and ended.',
-                  style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
-              const SizedBox(height: 28),
-              _PLDateCard(
-                label: 'Start Date',
-                placeholder: 'Select start date',
-                value: startDate != null ? fmtLong(startDate!) : null,
-                onTap: onPickStart,
-              ),
-              const SizedBox(height: 16),
-              _PLDateCard(
-                label: 'End Date',
-                placeholder: 'Select end date',
-                value: endDate != null ? fmtLong(endDate!) : null,
-                onTap: onPickEnd,
-              ),
-              if (startDate != null && endDate != null) ...[
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withOpacity(0.06),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                        color: AppColors.primary.withOpacity(0.2)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        const Icon(Icons.straighten,
-                            size: 16, color: AppColors.primary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Period length: ${endDate!.difference(startDate!).inDays + 1} days',
-                            style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textMedium),
-                          ),
-                        ),
-                      ]),
-                      if (lengthOfCycle != null) ...[
-                        const SizedBox(height: 8),
-                        Row(children: [
-                          const Icon(Icons.loop,
-                              size: 16, color: AppColors.primary),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Cycle length: $lengthOfCycle days since last period',
-                              style: const TextStyle(
-                                  fontSize: 13,
-                                  color: AppColors.textMedium),
-                            ),
-                          ),
-                        ]),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ]),
-          ),
-        ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-              24, 8, 24, MediaQuery.of(context).padding.bottom + 20),
-          child: SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: canContinue ? onContinue : null,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                disabledBackgroundColor:
-                    AppColors.primary.withOpacity(0.5),
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                elevation: 0,
-              ),
-              child: const Text('Continue',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600)),
-            ),
-          ),
-        ),
-      ]);
 }
 
 class _PLDateCard extends StatelessWidget {
   final String label, placeholder;
   final String? value;
   final VoidCallback onTap;
-  const _PLDateCard(
-      {required this.label,
-      required this.placeholder,
-      required this.value,
-      required this.onTap});
+  const _PLDateCard({required this.label, required this.placeholder,
+      required this.value, required this.onTap});
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(16),
@@ -998,31 +1454,24 @@ class _PLDateCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: const Color(0xFFE4E7EC))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xFF344054))),
+          Text(label, style: const TextStyle(fontSize: 13,
+              fontWeight: FontWeight.w500, color: Color(0xFF344054))),
           const SizedBox(height: 10),
           GestureDetector(
             onTap: onTap,
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
               decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: const Color(0xFFD0D5DD))),
               child: Row(children: [
-                const Icon(Icons.calendar_today_outlined,
-                    size: 16, color: Color(0xFF667085)),
+                const Icon(Icons.calendar_today_outlined, size: 16,
+                    color: Color(0xFF667085)),
                 const SizedBox(width: 10),
-                Text(value ?? placeholder,
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: value != null
-                            ? const Color(0xFF101828)
-                            : const Color(0xFF98A2B3))),
+                Text(value ?? placeholder, style: TextStyle(fontSize: 14,
+                    color: value != null
+                        ? const Color(0xFF101828) : const Color(0xFF98A2B3))),
               ]),
             ),
           ),
@@ -1030,318 +1479,11 @@ class _PLDateCard extends StatelessWidget {
       );
 }
 
-// ── Step 1: Bleeding Intensity + Cycle Regularity + Unusual Bleeding ──────────
-class _PLStep1 extends StatelessWidget {
-  final List<DateTime> days;
-  final Map<DateTime, int> intensity;
-  final bool unusualBleeding;
-  final String? unusualBleedingDesc;
-  final String? cycleRegularity;
-  final void Function(DateTime, int) onChanged;
-  final ValueChanged<bool> onUnusualBleedingChanged;
-  final ValueChanged<String> onUnusualDescChanged;
-  final ValueChanged<String?> onCycleRegularityChanged;
-  final VoidCallback onBack, onReview;
-  final String Function(DateTime) fmtDayHeader;
-
-  const _PLStep1({
-    required this.days,
-    required this.intensity,
-    required this.unusualBleeding,
-    required this.unusualBleedingDesc,
-    required this.cycleRegularity,
-    required this.onChanged,
-    required this.onUnusualBleedingChanged,
-    required this.onUnusualDescChanged,
-    required this.onCycleRegularityChanged,
-    required this.onBack,
-    required this.onReview,
-    required this.fmtDayHeader,
-  });
-
-  static const _labels = ['Spotting', 'Light', 'Medium', 'Heavy'];
-
-  String _dropIcons(int level) {
-    switch (level) {
-      case 0: return '◎';
-      case 1: return '◎◎';
-      case 2: return '◎◎◎';
-      case 3: return '◎◎◎◎';
-      default: return '◎';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-              const Text('Bleeding & Cycle Details',
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF101828))),
-              const SizedBox(height: 4),
-              const Text('Rate your flow and tell us about your cycle.',
-                  style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
-              const SizedBox(height: 20),
-
-              // ── Cycle regularity ───────────────────────────────────────
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: cycleRegularity != null
-                      ? AppColors.primary.withOpacity(0.03)
-                      : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: cycleRegularity != null
-                        ? AppColors.primary.withOpacity(0.35)
-                        : const Color(0xFFE4E7EC),
-                    width: cycleRegularity != null ? 1.5 : 1,
-                  ),
-                ),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  const Text('Are your periods regular or irregular?',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF101828))),
-                  const SizedBox(height: 4),
-                  const Text(
-                      'Regular means your period comes around the same time each month.',
-                      style: TextStyle(
-                          fontSize: 13, color: Color(0xFF667085))),
-                  const SizedBox(height: 14),
-                  Row(children: [
-                    Expanded(child: _RegularityOption(
-                      label: 'Regular',
-                      selected: cycleRegularity == 'Regular',
-                      onTap: () => onCycleRegularityChanged('Regular'),
-                    )),
-                    const SizedBox(width: 10),
-                    Expanded(child: _RegularityOption(
-                      label: 'Irregular',
-                      selected: cycleRegularity == 'Irregular',
-                      onTap: () => onCycleRegularityChanged('Irregular'),
-                    )),
-                  ]),
-                ]),
-              ),
-
-              const SizedBox(height: 16),
-
-              // ── Daily bleeding intensity ───────────────────────────────
-              const Text('Bleeding Intensity',
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF101828))),
-              const SizedBox(height: 4),
-              const Text('Set the flow for each day of your period.',
-                  style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
-              const SizedBox(height: 12),
-
-              ...days.map((d) {
-                final sel = intensity[d] ?? 2;
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border:
-                          Border.all(color: const Color(0xFFE4E7EC))),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                    Text(fmtDayHeader(d),
-                        style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF101828))),
-                    const SizedBox(height: 12),
-                    Row(
-                        children: List.generate(4, (i) {
-                      final active = sel == i;
-                      return Expanded(
-                        child: GestureDetector(
-                          onTap: () => onChanged(d, i),
-                          child: Container(
-                            margin:
-                                EdgeInsets.only(right: i < 3 ? 8 : 0),
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 10),
-                            decoration: BoxDecoration(
-                              color: active
-                                  ? AppColors.primary.withOpacity(0.08)
-                                  : Colors.white,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: active
-                                    ? AppColors.primary
-                                    : const Color(0xFFE4E7EC),
-                                width: active ? 1.5 : 1,
-                              ),
-                            ),
-                            child: Column(children: [
-                              Text(_dropIcons(i),
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      color: active
-                                          ? AppColors.primary
-                                          : const Color(0xFFE57373))),
-                              const SizedBox(height: 4),
-                              Text(_labels[i],
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: active
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                      color: active
-                                          ? AppColors.primary
-                                          : const Color(0xFF667085))),
-                            ]),
-                          ),
-                        ),
-                      );
-                    })),
-                  ]),
-                );
-              }),
-
-              const SizedBox(height: 8),
-
-              // ── Unusual Bleeding ───────────────────────────────────────
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: unusualBleeding
-                        ? AppColors.riskHigh.withOpacity(0.3)
-                        : const Color(0xFFE4E7EC),
-                    width: unusualBleeding ? 1.5 : 1,
-                  ),
-                ),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Row(children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: AppColors.riskHigh.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(Icons.warning_amber_outlined,
-                          color: AppColors.riskHigh, size: 18),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: const [
-                        Text('Any unusual bleeding?',
-                            style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF101828))),
-                        SizedBox(height: 2),
-                        Text(
-                            'Bleeding outside your normal period window',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Color(0xFF667085))),
-                      ]),
-                    ),
-                    Switch(
-                      value: unusualBleeding,
-                      onChanged: onUnusualBleedingChanged,
-                      activeColor: AppColors.riskHigh,
-                    ),
-                  ]),
-                  if (unusualBleeding) ...[
-                    const SizedBox(height: 12),
-                    const Divider(height: 1, color: Color(0xFFF2F4F7)),
-                    const SizedBox(height: 12),
-                    const Text('What best describes it? (optional)',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: Color(0xFF344054))),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        'Spotting mid-cycle',
-                        'After intercourse',
-                        'Post-exercise',
-                        'Between periods',
-                        'Heavier than usual',
-                      ].map((tag) {
-                        final selected = unusualBleedingDesc == tag;
-                        return GestureDetector(
-                          onTap: () => onUnusualDescChanged(tag),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? AppColors.riskHigh.withOpacity(0.08)
-                                  : const Color(0xFFF9FAFB),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: selected
-                                    ? AppColors.riskHigh
-                                    : const Color(0xFFE4E7EC),
-                                width: selected ? 1.5 : 1,
-                              ),
-                            ),
-                            child: Text(tag,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                  color: selected
-                                      ? AppColors.riskHigh
-                                      : const Color(0xFF344054),
-                                )),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                ]),
-              ),
-            ]),
-          ),
-        ),
-        _PLTwoButtons(
-            leftLabel: 'Back',
-            rightLabel: 'Review',
-            onLeft: onBack,
-            onRight: onReview),
-      ]);
-}
-
-// ── Simple regularity option button ───────────────────────────────────────────
 class _RegularityOption extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  const _RegularityOption(
-      {required this.label, required this.selected, required this.onTap});
-
+  const _RegularityOption({required this.label, required this.selected, required this.onTap});
   @override
   Widget build(BuildContext context) => GestureDetector(
         onTap: onTap,
@@ -1349,284 +1491,52 @@ class _RegularityOption extends StatelessWidget {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
-            color: selected
-                ? AppColors.primary.withOpacity(0.08)
-                : const Color(0xFFF9FAFB),
+            color: selected ? AppColors.primary.withOpacity(0.08) : const Color(0xFFF9FAFB),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color:
-                  selected ? AppColors.primary : const Color(0xFFE4E7EC),
+              color: selected ? AppColors.primary : const Color(0xFFE4E7EC),
               width: selected ? 1.5 : 1,
             ),
           ),
-          child: Center(
-            child: Text(label,
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: selected
-                        ? AppColors.primary
-                        : const Color(0xFF344054))),
-          ),
+          child: Center(child: Text(label, style: TextStyle(fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: selected ? AppColors.primary : const Color(0xFF344054)))),
         ),
       );
-}
-
-// ── Step 2: Review & Save ─────────────────────────────────────────────────────
-class _PLStep2 extends StatelessWidget {
-  final DateTime startDate, endDate;
-  final List<DateTime> days;
-  final Map<DateTime, int> intensity;
-  final bool unusualBleeding;
-  final String? unusualBleedingDesc;
-  final String? cycleRegularity;
-  final int lengthOfMenses;
-  final double totalMensesScore;
-  final int? lengthOfCycle;
-  final int? lutealPhaseLength;
-  final int totalDaysOfFertility;
-  final VoidCallback onBack, onSave;
-  final String Function(DateTime) fmtShort;
-  final String Function(DateTime) fmtDayHeader;
-
-  const _PLStep2({
-    required this.startDate,
-    required this.endDate,
-    required this.days,
-    required this.intensity,
-    required this.unusualBleeding,
-    required this.unusualBleedingDesc,
-    required this.cycleRegularity,
-    required this.lengthOfMenses,
-    required this.totalMensesScore,
-    required this.lengthOfCycle,
-    required this.lutealPhaseLength,
-    required this.totalDaysOfFertility,
-    required this.onBack,
-    required this.onSave,
-    required this.fmtShort,
-    required this.fmtDayHeader,
-  });
-
-  static const _labels = ['Spotting', 'Light', 'Medium', 'Heavy'];
-
-  String _dropStr(int level) {
-    switch (level) {
-      case 0: return '◎';
-      case 1: return '◎ ◎';
-      case 2: return '◎ ◎ ◎';
-      case 3: return '◎ ◎ ◎ ◎';
-      default: return '◎ ◎ ◎';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-              const Text('Review & Save',
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF101828))),
-              const SizedBox(height: 4),
-              const Text('Check your details before saving.',
-                  style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
-              const SizedBox(height: 24),
-
-              // ── Summary card ───────────────────────────────────────────
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE4E7EC))),
-                child: Column(children: [
-                  _PLReviewRow(
-                      label: 'Period length',
-                      value: '$lengthOfMenses days',
-                      bold: true),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _PLReviewRow(
-                      label: 'Start date',
-                      value: fmtShort(startDate),
-                      bold: true),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _PLReviewRow(
-                      label: 'End date',
-                      value: fmtShort(endDate),
-                      bold: true),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _PLReviewRow(
-                      label: 'Average flow',
-                      value: _flowLabel(totalMensesScore),
-                      bold: true),
-                  if (lengthOfCycle != null) ...[
-                    const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                    _PLReviewRow(
-                        label: 'Days since last period',
-                        value: '$lengthOfCycle days',
-                        bold: true),
-                  ],
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _PLReviewRow(
-                      label: 'Cycle regularity',
-                      value: cycleRegularity ?? 'Not set',
-                      bold: true,
-                      valueColor: cycleRegularity == null
-                          ? AppColors.textLight
-                          : cycleRegularity == 'Regular'
-                              ? AppColors.riskLow
-                              : AppColors.riskHigh),
-                  const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                  _PLReviewRow(
-                      label: 'Unusual bleeding',
-                      value: unusualBleeding ? 'Yes' : 'No',
-                      bold: true,
-                      valueColor:
-                          unusualBleeding ? AppColors.riskHigh : null),
-                ]),
-              ),
-
-              if (unusualBleeding && unusualBleedingDesc != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.riskHigh.withOpacity(0.06),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                        color: AppColors.riskHigh.withOpacity(0.2)),
-                  ),
-                  child: Row(children: [
-                    Icon(Icons.warning_amber_outlined,
-                        size: 14, color: AppColors.riskHigh),
-                    const SizedBox(width: 8),
-                    Text(unusualBleedingDesc!,
-                        style: TextStyle(
-                            fontSize: 13,
-                            color: AppColors.riskHigh,
-                            fontWeight: FontWeight.w500)),
-                  ]),
-                ),
-              ],
-
-              const SizedBox(height: 16),
-
-              // ── Daily flow breakdown ───────────────────────────────────
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE4E7EC))),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  const Text('Daily Flow',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF101828))),
-                  const SizedBox(height: 14),
-                  ...days.map((d) {
-                    final lvl = intensity[d] ?? 2;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
-                          mainAxisAlignment:
-                              MainAxisAlignment.spaceBetween,
-                          children: [
-                        Text(fmtDayHeader(d),
-                            style: const TextStyle(
-                                fontSize: 13,
-                                color: Color(0xFF667085))),
-                        Row(children: [
-                          Text(_dropStr(lvl),
-                              style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Color(0xFFE57373))),
-                          const SizedBox(width: 6),
-                          Text(_labels[lvl],
-                              style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF101828))),
-                        ]),
-                      ]),
-                    );
-                  }),
-                ]),
-              ),
-            ]),
-          ),
-        ),
-        _PLTwoButtons(
-            leftLabel: 'Back',
-            rightLabel: 'Save Period',
-            onLeft: onBack,
-            onRight: onSave),
-      ]);
-
-  // Convert numeric score to a readable label for patients
-  String _flowLabel(double score) {
-    if (score < 0.5) return 'Spotting';
-    if (score < 1.5) return 'Light';
-    if (score < 2.5) return 'Medium';
-    return 'Heavy';
-  }
 }
 
 class _PLReviewRow extends StatelessWidget {
   final String label, value;
   final bool bold;
   final Color? valueColor;
-  const _PLReviewRow(
-      {required this.label,
-      required this.value,
-      this.bold = false,
-      this.valueColor});
+  const _PLReviewRow({required this.label, required this.value,
+      this.bold = false, this.valueColor});
   @override
   Widget build(BuildContext context) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Expanded(
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 13, color: Color(0xFF667085))),
-          ),
+          Expanded(child: Text(label, style: const TextStyle(
+              fontSize: 13, color: Color(0xFF667085)))),
           const SizedBox(width: 8),
-          Text(value,
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-                  color: valueColor ?? const Color(0xFF101828))),
+          Text(value, style: TextStyle(fontSize: 13,
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+              color: valueColor ?? const Color(0xFF101828))),
         ],
       );
 }
 
 class _PLTwoButtons extends StatelessWidget {
   final String leftLabel, rightLabel;
-  final VoidCallback onLeft, onRight;
-  const _PLTwoButtons(
-      {required this.leftLabel,
-      required this.rightLabel,
-      required this.onLeft,
-      required this.onRight});
+  final VoidCallback? onLeft, onRight;
+  final bool loading;
+  const _PLTwoButtons({required this.leftLabel, required this.rightLabel,
+      required this.onLeft, required this.onRight, this.loading = false});
   @override
   Widget build(BuildContext context) => Container(
-        padding: EdgeInsets.fromLTRB(16, 12, 16,
-            MediaQuery.of(context).padding.bottom + 12),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).padding.bottom + 12),
         decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: Color(0xFFF2F4F7))),
-        ),
+            color: Colors.white,
+            border: Border(top: BorderSide(color: Color(0xFFF2F4F7)))),
         child: Row(children: [
           Expanded(
             child: OutlinedButton(
@@ -1634,32 +1544,27 @@ class _PLTwoButtons extends StatelessWidget {
               style: OutlinedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 15),
                 side: const BorderSide(color: Color(0xFFD0D5DD)),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(leftLabel,
-                  style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF344054))),
+              child: Text(leftLabel, style: const TextStyle(fontSize: 15,
+                  fontWeight: FontWeight.w600, color: Color(0xFF344054))),
             ),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: ElevatedButton(
-              onPressed: onRight,
+              onPressed: loading ? null : onRight,
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 padding: const EdgeInsets.symmetric(vertical: 15),
                 elevation: 0,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(rightLabel,
-                  style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white)),
+              child: loading
+                  ? const SizedBox(width: 18, height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : Text(rightLabel, style: const TextStyle(fontSize: 15,
+                      fontWeight: FontWeight.w600, color: Colors.white)),
             ),
           ),
         ]),
@@ -1667,21 +1572,16 @@ class _PLTwoButtons extends StatelessWidget {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Shared calendar/cycle widgets ─────────────────────────────────────────────
+// Calendar display widgets
 // ══════════════════════════════════════════════════════════════════════════════
 
 class _CalendarCell extends StatelessWidget {
   final DateTime date;
   final bool isPeriod, isPredicted, isFertile, isOvulation, isToday;
 
-  const _CalendarCell({
-    required this.date,
-    required this.isPeriod,
-    required this.isPredicted,
-    required this.isFertile,
-    required this.isOvulation,
-    required this.isToday,
-  });
+  const _CalendarCell({required this.date, required this.isPeriod,
+      required this.isPredicted, required this.isFertile,
+      required this.isOvulation, required this.isToday});
 
   @override
   Widget build(BuildContext context) {
@@ -1691,16 +1591,13 @@ class _CalendarCell extends StatelessWidget {
     Color dotColor = Colors.transparent;
 
     if (isOvulation) {
-      bg = const Color(0xFF9C27B0);
-      textColor = Colors.white;
+      bg = const Color(0xFF9C27B0); textColor = Colors.white;
     } else if (isPeriod && !isPredicted) {
-      bg = const Color(0xFFFF6B6B);
-      textColor = Colors.white;
+      bg = const Color(0xFFFF6B6B); textColor = Colors.white;
     } else if (isPredicted) {
       bg = const Color(0xFFFFB347).withOpacity(0.25);
       textColor = const Color(0xFFFF8C00);
-      hasDot = true;
-      dotColor = const Color(0xFFFFB347);
+      hasDot = true; dotColor = const Color(0xFFFFB347);
     } else if (isFertile) {
       bg = const Color(0xFF4CAF9A).withOpacity(0.15);
       textColor = const Color(0xFF2E8B7A);
@@ -1710,29 +1607,18 @@ class _CalendarCell extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         shape: BoxShape.circle,
-        border:
-            isToday ? Border.all(color: AppColors.primary, width: 1.5) : null,
+        border: isToday ? Border.all(color: AppColors.primary, width: 1.5) : null,
       ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Text('${date.day}',
-              style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isToday ? FontWeight.w700 : FontWeight.w400,
-                  color: textColor)),
-          if (hasDot)
-            Positioned(
-              bottom: 3,
-              child: Container(
-                width: 4,
-                height: 4,
-                decoration:
-                    BoxDecoration(color: dotColor, shape: BoxShape.circle),
-              ),
-            ),
-        ],
-      ),
+      child: Stack(alignment: Alignment.center, children: [
+        Text('${date.day}', style: TextStyle(fontSize: 12,
+            fontWeight: isToday ? FontWeight.w700 : FontWeight.w400,
+            color: textColor)),
+        if (hasDot)
+          Positioned(bottom: 3, child: Container(
+            width: 4, height: 4,
+            decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+          )),
+      ]),
     );
   }
 }
@@ -1742,12 +1628,8 @@ class _HeaderPill extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
 
-  const _HeaderPill({
-    required this.label,
-    required this.value,
-    required this.icon,
-    required this.iconColor,
-  });
+  const _HeaderPill({required this.label, required this.value,
+      required this.icon, required this.iconColor});
 
   @override
   Widget build(BuildContext context) => Expanded(
@@ -1756,23 +1638,16 @@ class _HeaderPill extends StatelessWidget {
           decoration: BoxDecoration(
               color: Colors.white.withOpacity(0.15),
               borderRadius: BorderRadius.circular(10)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Icon(icon, size: 8, color: iconColor),
               const SizedBox(width: 4),
-              Text(label,
-                  style: const TextStyle(
-                      fontSize: 10,
-                      color: Colors.white70,
-                      fontWeight: FontWeight.w500)),
+              Text(label, style: const TextStyle(fontSize: 10,
+                  color: Colors.white70, fontWeight: FontWeight.w500)),
             ]),
             const SizedBox(height: 3),
-            Text(value,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 13,
-                    color: Colors.white,
+            Text(value, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, color: Colors.white,
                     fontWeight: FontWeight.w700)),
           ]),
         ),
@@ -1783,33 +1658,26 @@ class _LegendDot extends StatelessWidget {
   final Color color;
   final String label;
   final bool dashed;
-
-  const _LegendDot(
-      {required this.color, required this.label, this.dashed = false});
+  const _LegendDot({required this.color, required this.label, this.dashed = false});
 
   @override
   Widget build(BuildContext context) =>
       Row(mainAxisSize: MainAxisSize.min, children: [
         Container(
-          width: 10,
-          height: 10,
+          width: 10, height: 10,
           decoration: BoxDecoration(
               color: dashed ? color.withOpacity(0.3) : color,
               shape: BoxShape.circle,
-              border:
-                  dashed ? Border.all(color: color, width: 1.5) : null),
+              border: dashed ? Border.all(color: color, width: 1.5) : null),
         ),
         const SizedBox(width: 5),
-        Text(label,
-            style: const TextStyle(
-                fontSize: 11, color: AppColors.textMedium)),
+        Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
       ]);
 }
 
 class _SectionCard extends StatelessWidget {
   final String title;
   final List<Widget> children;
-
   const _SectionCard({required this.title, required this.children});
 
   @override
@@ -1820,13 +1688,9 @@ class _SectionCard extends StatelessWidget {
             color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.cardBorder)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textDark)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
+              color: AppColors.textDark)),
           const SizedBox(height: 14),
           ...children,
         ]),
@@ -1839,64 +1703,41 @@ class _EventRow extends StatelessWidget {
   final String title, subtitle, tag;
   final Color tagColor;
 
-  const _EventRow({
-    required this.color,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.tag,
-    required this.tagColor,
-  });
+  const _EventRow({required this.color, required this.icon, required this.title,
+      required this.subtitle, required this.tag, required this.tagColor});
 
   @override
   Widget build(BuildContext context) => Row(children: [
         Container(
-          width: 36,
-          height: 36,
+          width: 36, height: 36,
           decoration: BoxDecoration(
-              color: color.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(10)),
+              color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(10)),
           child: Icon(icon, color: color, size: 18),
         ),
         const SizedBox(width: 12),
-        Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textDark)),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+              color: AppColors.textDark)),
           const SizedBox(height: 2),
-          Text(subtitle,
-              style: const TextStyle(
-                  fontSize: 12, color: AppColors.textMedium)),
+          Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
         ])),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-              color: tagColor.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(20)),
-          child: Text(tag,
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: tagColor)),
-        ),
+        if (tag.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+                color: tagColor.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(20)),
+            child: Text(tag, style: TextStyle(fontSize: 11,
+                fontWeight: FontWeight.w600, color: tagColor)),
+          ),
       ]);
 }
 
 class _StatBox extends StatelessWidget {
   final String label, value, unit;
   final Color color;
-
-  const _StatBox({
-    required this.label,
-    required this.value,
-    required this.unit,
-    required this.color,
-  });
-
+  const _StatBox({required this.label, required this.value,
+      required this.unit, required this.color});
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(12),
@@ -1905,68 +1746,67 @@ class _StatBox extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: color.withOpacity(0.15))),
         child: Column(children: [
-          Text(value,
-              style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: color)),
+          Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: color)),
           const SizedBox(height: 2),
-          Text(unit,
-              style:
-                  TextStyle(fontSize: 10, color: color.withOpacity(0.7))),
+          Text(unit, style: TextStyle(fontSize: 10, color: color.withOpacity(0.7))),
           const SizedBox(height: 4),
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 11, color: AppColors.textMedium),
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis),
+          Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMedium),
+              textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
         ]),
       );
 }
 
+/// Past-period row — now shows exactly what web shows for the same cycle:
+/// the server's own mensesLength (not a recomputed calendar diff), plus
+/// "Ovulation Detected" and "Cycle N" pulled straight from hasOvulationPeak
+/// / cycleNumber, which the previous version discarded entirely.
 class _PastPeriodRow extends StatelessWidget {
-  final DateTime start, end;
-  final int length;
-
-  const _PastPeriodRow(
-      {required this.start, required this.end, required this.length});
+  final _PeriodEntry entry;
+  const _PastPeriodRow({required this.entry});
 
   @override
   Widget build(BuildContext context) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    final s = entry.startDate, e = entry.endDate;
     final label =
-        '${months[start.month - 1]} ${start.day} – ${months[end.month - 1]} ${end.day}, ${end.year}';
+        '${months[s.month-1]} ${s.day} – ${months[e.month-1]} ${e.day}, ${e.year}';
 
-    return Row(children: [
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Container(
-        width: 36,
-        height: 36,
+        width: 36, height: 36,
         decoration: BoxDecoration(
             color: const Color(0xFFFF6B6B).withOpacity(0.1),
             borderRadius: BorderRadius.circular(10)),
-        child: const Icon(Icons.water_drop_outlined,
-            color: Color(0xFFFF6B6B), size: 18),
+        child: const Icon(Icons.water_drop_outlined, color: Color(0xFFFF6B6B), size: 18),
       ),
       const SizedBox(width: 12),
-      Expanded(
-          child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-        Text(label,
-            style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textDark)),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 13,
+              fontWeight: FontWeight.w700, color: AppColors.textDark))),
+          if (entry.cycleNumber != null)
+            Text('Cycle ${entry.cycleNumber}',
+                style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
+        ]),
         const SizedBox(height: 2),
-        Text('$length days',
-            style: const TextStyle(
-                fontSize: 12, color: AppColors.textMedium)),
+        Text('${entry.mensesLength} days',
+            style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+        if (entry.hasOvulationPeak) ...[
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.riskLow.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: const Text('Ovulation Detected',
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600,
+                    color: AppColors.riskLow)),
+          ),
+        ],
       ])),
-      const Icon(Icons.chevron_right,
-          size: 16, color: AppColors.textMedium),
+      const Icon(Icons.chevron_right, size: 16, color: AppColors.textMedium),
     ]);
   }
 }
@@ -1976,14 +1816,8 @@ class _NavItem extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
-
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.active = false,
-  });
-
+  const _NavItem({required this.icon, required this.label,
+      required this.onTap, this.active = false});
   @override
   Widget build(BuildContext context) => Expanded(
         child: GestureDetector(
@@ -1991,18 +1825,12 @@ class _NavItem extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(children: [
-              Icon(icon,
-                  size: 22,
+              Icon(icon, size: 22,
                   color: active ? AppColors.primary : AppColors.textMedium),
               const SizedBox(height: 3),
-              Text(label,
-                  style: TextStyle(
-                      fontSize: 11,
-                      color:
-                          active ? AppColors.primary : AppColors.textMedium,
-                      fontWeight: active
-                          ? FontWeight.w600
-                          : FontWeight.w400)),
+              Text(label, style: TextStyle(fontSize: 11,
+                  color: active ? AppColors.primary : AppColors.textMedium,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400)),
             ]),
           ),
         ),

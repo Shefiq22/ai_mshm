@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'api_service.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ── AppNotification model ─────────────────────────────────────────────────────
@@ -10,6 +11,19 @@ enum NotificationType {
   periodPrediction,
   systemMessage,
   labResult,
+  unknown,
+}
+
+NotificationType _typeFromString(String? s) {
+  switch (s) {
+    case 'risk_update':      return NotificationType.riskAlert;
+    case 'checkin_reminder': return NotificationType.checkinReminder;
+    case 'weekly_tool':      return NotificationType.weeklyTool;
+    case 'period_alert':     return NotificationType.periodPrediction;
+    case 'system':           return NotificationType.systemMessage;
+    case 'lab_result':       return NotificationType.labResult;
+    default:                 return NotificationType.unknown;
+  }
 }
 
 class AppNotification {
@@ -28,6 +42,18 @@ class AppNotification {
     required this.timestamp,
     this.isRead = false,
   });
+
+  factory AppNotification.fromJson(Map<String, dynamic> json) {
+    return AppNotification(
+      id:        json['id'] as String? ?? '',
+      title:     json['title'] as String? ?? '',
+      body:      json['body'] as String? ?? '',
+      type:      _typeFromString(json['notification_type'] as String?),
+      timestamp: DateTime.tryParse(json['created_at'] as String? ?? '') ??
+          DateTime.now(),
+      isRead: json['is_read'] as bool? ?? false,
+    );
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -55,98 +81,138 @@ class NotificationsProvider extends InheritedNotifier<NotificationsNotifier> {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── NotificationsNotifier — the actual state ──────────────────────────────────
+// ── NotificationsNotifier — loads from API, mutates via API ──────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 class NotificationsNotifier extends ChangeNotifier {
-  final List<AppNotification> _notifications = [
-    AppNotification(
-      id: '1',
-      title: 'Risk Score Updated',
-      body: 'Your PCOS risk score has increased to 0.68. Tap to view details.',
-      type: NotificationType.riskAlert,
-      timestamp: DateTime.now().subtract(const Duration(minutes: 12)),
-      isRead: false,
-    ),
-    AppNotification(
-      id: '2',
-      title: 'Morning Check-In Due',
-      body: 'Don\'t forget to complete your morning check-in for today.',
-      type: NotificationType.checkinReminder,
-      timestamp: DateTime.now().subtract(const Duration(hours: 1)),
-      isRead: false,
-    ),
-    AppNotification(
-      id: '3',
-      title: 'Weekly Assessment Due',
-      body: 'Your mFG Hirsutism Score and PHQ-4 assessments are due this week.',
-      type: NotificationType.weeklyTool,
-      timestamp: DateTime.now().subtract(const Duration(hours: 3)),
-      isRead: false,
-    ),
-    AppNotification(
-      id: '4',
-      title: 'Period Predicted in 3 Days',
-      body: 'Based on your cycle data, your next period is expected on March 18.',
-      type: NotificationType.periodPrediction,
-      timestamp: DateTime.now().subtract(const Duration(hours: 6)),
-      isRead: true,
-    ),
-    AppNotification(
-      id: '5',
-      title: 'Lab Results Reminder',
-      body: 'Your AMH and DHEAS lab results are missing. Adding them improves your risk score accuracy.',
-      type: NotificationType.labResult,
-      timestamp: DateTime.now().subtract(const Duration(days: 1)),
-      isRead: true,
-    ),
-    AppNotification(
-      id: '6',
-      title: 'Welcome to AI-MSHM',
-      body: 'Your health monitoring has started. Complete your first check-in to begin tracking.',
-      type: NotificationType.systemMessage,
-      timestamp: DateTime.now().subtract(const Duration(days: 2)),
-      isRead: true,
-    ),
-  ];
+  final List<AppNotification> _notifications = [];
 
-  List<AppNotification> get notifications => List.unmodifiable(_notifications);
+  bool _loading = false;
+  bool get isLoading => _loading;
+
+  List<AppNotification> get notifications =>
+      List.unmodifiable(_notifications);
 
   int get unreadCount => _notifications.where((n) => !n.isRead).length;
 
   bool get hasUnread => unreadCount > 0;
 
-  void markAsRead(String id) {
-    final index = _notifications.indexWhere((n) => n.id == id);
-    if (index != -1 && !_notifications[index].isRead) {
-      _notifications[index].isRead = true;
+  // ── Load from API ────────────────────────────────────────────────────────
+
+  Future<void> loadNotifications() async {
+    _loading = true;
+    notifyListeners();
+    try {
+      final result = await ApiService.getNotifications();
+      if (ApiService.isSuccess(result)) {
+        final data = result['data'] ?? result;
+        List<dynamic> raw = [];
+        if (data is Map) {
+          raw = (data['results'] as List?) ??
+              (data['notifications'] as List?) ?? [];
+        } else if (data is List) {
+          raw = data;
+        }
+        _notifications
+          ..clear()
+          ..addAll(raw
+              .whereType<Map<String, dynamic>>()
+              .map(AppNotification.fromJson));
+      }
+    } catch (e) {
+      debugPrint('>>> loadNotifications error: $e');
+    } finally {
+      _loading = false;
       notifyListeners();
     }
   }
 
-  void markAllAsRead() {
-    bool changed = false;
-    for (final n in _notifications) {
-      if (!n.isRead) {
-        n.isRead = true;
-        changed = true;
-      }
+  // ── Mark single as read — PATCH /notifications/<uuid>/read/ ─────────────
+
+  Future<void> markAsRead(String id) async {
+    final index = _notifications.indexWhere((n) => n.id == id);
+    if (index == -1 || _notifications[index].isRead) return;
+
+    // Optimistic update
+    _notifications[index].isRead = true;
+    notifyListeners();
+
+    try {
+      await ApiService.markNotificationRead(id);
+    } catch (e) {
+      // Revert on failure
+      debugPrint('>>> markAsRead error: $e');
+      _notifications[index].isRead = false;
+      notifyListeners();
     }
-    if (changed) notifyListeners();
   }
 
-  void deleteNotification(String id) {
-    _notifications.removeWhere((n) => n.id == id);
+  // ── Mark all as read — PATCH /notifications/mark-all-read/ ──────────────
+
+  Future<void> markAllAsRead() async {
+    final hadUnread = hasUnread;
+    if (!hadUnread) return;
+
+    // Optimistic update
+    for (final n in _notifications) {
+      n.isRead = true;
+    }
+    notifyListeners();
+
+    try {
+      await ApiService.markAllNotificationsRead();
+    } catch (e) {
+      debugPrint('>>> markAllAsRead error: $e');
+      // Reload from server to restore correct state
+      await loadNotifications();
+    }
+  }
+
+  // ── Delete — DELETE /notifications/<id>/ ────────────────────────────────
+
+  Future<void> deleteNotification(String id) async {
+    final index = _notifications.indexWhere((n) => n.id == id);
+    if (index == -1) return;
+
+    final removed = _notifications.removeAt(index);
+    notifyListeners();
+
+    try {
+      await ApiService.deleteNotification(id);
+    } catch (e) {
+      debugPrint('>>> deleteNotification error: $e');
+      // Revert — re-insert at original position
+      _notifications.insert(index, removed);
+      notifyListeners();
+    }
+  }
+
+  // ── Refresh unread count — GET /notifications/unread-count/ ─────────────
+
+  Future<void> refreshUnreadCount() async {
+    try {
+      final result = await ApiService.getUnreadNotificationsCount();
+      if (ApiService.isSuccess(result)) {
+        final data = result['data'] ?? result;
+        final count = (data['unread_count'] as num?)?.toInt() ?? 0;
+        // If server count differs, reload full list
+        if (count != unreadCount) {
+          await loadNotifications();
+        }
+      }
+    } catch (e) {
+      debugPrint('>>> refreshUnreadCount error: $e');
+    }
+  }
+
+  // ── Add locally (for push notifications received in-app) ────────────────
+
+  void addNotification(AppNotification notification) {
+    _notifications.insert(0, notification);
     notifyListeners();
   }
 
   void clearAll() {
     _notifications.clear();
-    notifyListeners();
-  }
-
-  // Simulate receiving a new push notification (call this from backend later)
-  void addNotification(AppNotification notification) {
-    _notifications.insert(0, notification);
     notifyListeners();
   }
 }

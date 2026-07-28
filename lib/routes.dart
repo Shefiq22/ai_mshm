@@ -9,17 +9,16 @@ class AppRoutes {
   static const String forgotPassword          = '/forgot-password';
   static const String emailVerify             = '/email-verify';
   static const String OnboardingFlow          = '/onboard';
-  static const String onboarding2             = '/onboarding/2';
-  static const String onboarding3             = '/onboarding/3';
-  static const String onboarding4             = '/onboarding/4';
-  static const String onboarding5             = '/onboarding/5';
   static const String onboardingDone          = '/onboarding/done';
   static const String dashboard               = '/dashboard';
   static const String morningCheckin          = '/checkin/morning';
-  // afternoonCheckin removed — afternoon slot now shows Morning Check-In
   static const String eveningCheckin          = '/checkin/evening';
   static const String periodLog               = '/cycle/log';
   static const String cycleCalendar           = '/cycle/calendar';
+  static const String weeklyTools             = '/tools';
+  static const String dailyTools              = '/tools/daily';
+  static const String continuousTools         = '/tools/continuous';
+  static const String moodRiskResults         = '/tools/mood-risk-results';
   static const String mfgScreen               = '/tools/mfg';
   static const String phq4Screen              = '/tools/phq4';
   static const String affectGridScreen        = '/tools/affect-grid';
@@ -38,9 +37,13 @@ class AppRoutes {
   static const String notifications           = '/settings/notifications';
   static const String privacy                 = '/settings/privacy';
   static const String devices                 = '/settings/devices';
+  static const String sensor                  = '/sensor';
+  static const String chat                    = '/chat';
+  static const String phcSettings             = '/settings/phc';
+  static const String diseasePrediction        = '/checkin/disease-prediction';
   static const String clinicianPanel          = '/clinician/panel';
   static const String patientDetail           = '/clinician/patient';
   static const String clinicianPdf            = '/clinician/pdf';
   static const String patientTimeline         = '/clinician/timeline';
-  static const String weeklyTools             = '/tools';
+  static const String resetPassword           = '/reset-password';
 }

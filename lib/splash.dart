@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-import 'app_colors.dart';
-import 'app_textstyles.dart';
 import 'routes.dart';
+import 'api_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -10,92 +9,232 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMixin {
-  late final AnimationController _brand =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-  late final AnimationController _title =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
-  late final AnimationController _sub =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-  late final AnimationController _line =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _progressController;
+  late Animation<double> _progressAnimation;
+  late Animation<double> _fadeAnimation;
+  late Animation<double> _scaleAnimation;
 
   @override
   void initState() {
     super.initState();
-    _run();
-  }
 
-  Future<void> _run() async {
-    await Future.delayed(const Duration(milliseconds: 300));
-    _brand.forward();
-    await Future.delayed(const Duration(milliseconds: 250));
-    _title.forward();
-    await Future.delayed(const Duration(milliseconds: 200));
-    _sub.forward();
-    await Future.delayed(const Duration(milliseconds: 150));
-    _line.forward();
-    await Future.delayed(const Duration(milliseconds: 1300));
-    if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.welcome);
+    _progressController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
+
+    _progressAnimation = Tween<double>(begin: 0.0, end: 0.82).animate(
+      CurvedAnimation(parent: _progressController, curve: Curves.easeInOut),
+    );
+
+    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _progressController,
+        curve: const Interval(0.0, 0.4, curve: Curves.easeIn),
+      ),
+    );
+
+    _scaleAnimation = Tween<double>(begin: 0.85, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _progressController,
+        curve: const Interval(0.0, 0.4, curve: Curves.easeOutBack),
+      ),
+    );
+
+    _progressController.forward();
+    ApiService.wakeUp();
+
+    Future.delayed(const Duration(milliseconds: 2800), () {
+      if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.welcome);
+    });
   }
 
   @override
   void dispose() {
-    _brand.dispose();
-    _title.dispose();
-    _sub.dispose();
-    _line.dispose();
+    _progressController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final titleSlide = Tween<Offset>(
-      begin: const Offset(0, 0.25),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _title, curve: Curves.easeOut));
-
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: const Color(0xFFECEEF2),
       body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            FadeTransition(
-              opacity: _brand,
-              child: Text('MSHM', style: AppTextStyles.splashBrand),
-            ),
-            const SizedBox(height: 24),
-            FadeTransition(
-              opacity: CurvedAnimation(parent: _title, curve: Curves.easeOut),
-              child: SlideTransition(
-                position: titleSlide,
-                child: Text('AI-MSHM', style: AppTextStyles.splashTitle),
-              ),
-            ),
-            const SizedBox(height: 8),
-            FadeTransition(
-              opacity: CurvedAnimation(parent: _sub, curve: Curves.easeOut),
-              child: Text(
-                'Metabolic & Syndromic Health Monitor',
-                style: AppTextStyles.splashSubtitle,
-              ),
-            ),
-            const SizedBox(height: 20),
-            AnimatedBuilder(
-              animation: _line,
-              builder: (_, __) => Container(
-                width: 48 * _line.value,
-                height: 3,
-                decoration: BoxDecoration(
-                  color: AppColors.splashAccent,
-                  borderRadius: BorderRadius.circular(2),
+        child: AnimatedBuilder(
+          animation: _progressController,
+          builder: (context, _) {
+            return FadeTransition(
+              opacity: _fadeAnimation,
+              child: ScaleTransition(
+                scale: _scaleAnimation,
+                child: Container(
+                  width: 340,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 40, vertical: 48),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF5F6FA),
+                    borderRadius: BorderRadius.circular(28),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.07),
+                        blurRadius: 32,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // App icon using landing.png
+                      Container(
+                        width: 88,
+                        height: 88,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacity(0.09),
+                              blurRadius: 12,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: Image.asset(
+                            'assets/images/landing.png',
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      // App name
+                      const Text(
+                        'AIM-HER Health',
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1A1A1A),
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+
+                      // Subtitle
+                      const Text(
+                        'Metabolic & Syndromic Health Monitor',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: Color(0xFF888888),
+                          fontWeight: FontWeight.w400,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 24),
+
+                      // Tagline — PMOS corrected
+                      const Text(
+                        'Clinical-grade PMOS detection with explainable AI',
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: Color(0xFF333333),
+                          fontStyle: FontStyle.italic,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 28),
+
+                      // Progress label
+                      const Text(
+                        'PREPARING YOUR EXPERIENCE',
+                        style: TextStyle(
+                          fontSize: 10,
+                          letterSpacing: 2.5,
+                          color: Color(0xFFAAAAAA),
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Gradient progress bar
+                      AnimatedBuilder(
+                        animation: _progressAnimation,
+                        builder: (context, _) => GradientProgressBar(
+                          value: _progressAnimation.value,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
   }
+}
+
+// ── Gradient progress bar ──────────────────────────────────────────────────
+
+class GradientProgressBar extends StatelessWidget {
+  final double value;
+  const GradientProgressBar({super.key, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(99),
+      child: SizedBox(
+        height: 5,
+        child: CustomPaint(
+          painter: _GradientProgressPainter(value),
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+}
+
+class _GradientProgressPainter extends CustomPainter {
+  final double value;
+  _GradientProgressPainter(this.value);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Track
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, 0, size.width, size.height),
+        const Radius.circular(99),
+      ),
+      Paint()..color = const Color(0xFFDDDDDD),
+    );
+
+    // Gradient fill
+    if (value > 0) {
+      final fillWidth = size.width * value;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(0, 0, fillWidth, size.height),
+          const Radius.circular(99),
+        ),
+        Paint()
+          ..shader = const LinearGradient(
+            colors: [
+              Color(0xFFA78BFA), // purple
+              Color(0xFFF472B6), // pink
+              Color(0xFFF87171), // red
+            ],
+          ).createShader(Rect.fromLTWH(0, 0, fillWidth, size.height)),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GradientProgressPainter old) => old.value != value;
 }
