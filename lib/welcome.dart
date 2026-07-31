@@ -345,7 +345,7 @@ class _PulsingBrandHeader extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('AIM-HER Health',
+            Text('AIMHER Health',
                 style: AppTextStyles.splashTitle.copyWith(fontSize: 20)),
             Text('Multi-Signal Health Monitor',
                 style: AppTextStyles.cardSubtitle.copyWith(fontSize: 11)),

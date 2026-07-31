@@ -189,7 +189,7 @@ class _LoginScreenState extends State<LoginScreen>
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text('AIM-HER Health',
+                  const Text('AIMHER Health',
                       style: TextStyle(fontSize: 24,
                           fontWeight: FontWeight.w700,
                           color: Color(0xFF1A1A1A),

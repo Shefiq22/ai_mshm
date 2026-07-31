@@ -226,7 +226,7 @@ class _ClinicalPdfState extends State<ClinicalPdfScreen> {
               // Header
               const Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('AIM-HER Health', style: AppTextStyles.splashBrand),
+                  Text('AIMHER Health', style: AppTextStyles.splashBrand),
                   Text('Clinical Summary Report', style: AppTextStyles.smallText),
                 ]),
                 Icon(Icons.shield_outlined, color: AppColors.primary, size: 32),
@@ -287,7 +287,7 @@ class _ClinicalPdfState extends State<ClinicalPdfScreen> {
               ],
 
               const Divider(height: 24),
-              Text('AIM-HER Health is an assistive tool. This report does not constitute a clinical diagnosis. All findings must be confirmed by a qualified healthcare professional.',
+              Text('AIMHER Health is an assistive tool. This report does not constitute a clinical diagnosis. All findings must be confirmed by a qualified healthcare professional.',
                 style: AppTextStyles.smallText.copyWith(fontSize: 11, fontStyle: FontStyle.italic)),
             ])),
         )),

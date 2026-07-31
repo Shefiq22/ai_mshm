@@ -142,7 +142,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
                         color: AppColors.primary.withOpacity(0.18)),
                   ),
                   child: const Column(children: [
-                    _Step('1', 'Open the email from AIM-HER Health in your inbox.'),
+                    _Step('1', 'Open the email from AIMHER Health in your inbox.'),
                     SizedBox(height: 14),
                     _Step('2',
                         'Tap the verification link — it will open in your browser.'),

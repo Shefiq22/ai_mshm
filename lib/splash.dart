@@ -114,7 +114,7 @@ class _SplashScreenState extends State<SplashScreen>
 
                       // App name
                       const Text(
-                        'AIM-HER Health',
+                        'AIMHER Health',
                         style: TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w700,

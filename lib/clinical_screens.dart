@@ -416,7 +416,7 @@ class _UltrasoundState extends State<UltrasoundUploadScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'AIM-HER Health can automatically count follicles and measure '
+                  'AIMHER Health can automatically count follicles and measure '
                   'ovarian volume from your ultrasound.',
                   style: AppTextStyles.smallText
                       .copyWith(color: AppColors.textDark),

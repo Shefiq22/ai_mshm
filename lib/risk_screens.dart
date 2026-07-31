@@ -1462,7 +1462,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                  Text('AIM-HER Health Clinical Report',
+                  Text('AIMHER Health Clinical Report',
                       style:
                           AppTextStyles.cardTitle.copyWith(fontSize: 16)),
                   const SizedBox(height: 2),
