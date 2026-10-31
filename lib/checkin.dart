@@ -300,7 +300,7 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
                     _buildSectionTitle('Updated Risk Scores'),
                     const SizedBox(height: 4),
                     const Text(
-                      'From your backend ML models',
+                      'Based on your latest check-in answers',
                       style: TextStyle(
                           fontSize: 11,
                           color: AppColors.textMedium),
@@ -323,7 +323,7 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
                                 color: AppColors.primary),
                             SizedBox(height: 12),
                             Text(
-                              'Running AI predictions...',
+                              'Updating your risk scores...',
                               style: TextStyle(
                                   fontSize: 13,
                                   color: AppColors.textMedium),
@@ -595,11 +595,19 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
   String? _errorMsg;
   bool _submitting = false;
 
+  bool _isMale = false;
+  bool _isMale = false;
   double _fatigue = 0;
   double _pelvicPressure = 0;
   double _skinSensitivity = 0;
   double _musclePressurePain = 0;
   double _bodyTenderness = 0;
+  double _genital = 0, _urinary = 0, _backHip = 0;
+  int _nocturia = 0;
+  double _erection = 5, _libido = 5, _drive = 5; // vitality: higher = better
+  double _genital = 0, _urinary = 0, _backHip = 0;
+  int _nocturia = 0;
+  double _erection = 5, _libido = 5, _drive = 5; // vitality: higher = better
 
   double get _hyperalgesiaIndex =>
       (_skinSensitivity + _musclePressurePain + _bodyTenderness) / 3;
@@ -627,6 +635,9 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
   void initState() {
     super.initState();
     _init();
+    SharedPreferences.getInstance().then((p) {
+      if (mounted) setState(() => _isMale = p.getString('user_sex') == 'male');
+    });
   }
 
   Future<void> _init() async {
@@ -667,7 +678,18 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
         );
         final d =
             (res['data'] as Map<String, dynamic>?) ?? res;
-        sid = d['session_id'] as String? ?? '';
+        // FIX: POST /checkin/session/start/ returns the session's id under
+        // the key "id" (see API doc §3.2), not "session_id". Reading only
+        // d['session_id'] always returned null on first entry, so sid
+        // stayed empty, _canOpen was forced false, and the screen showed
+        // the locked/"come back later" state even though a session had
+        // just been created successfully on the backend. Going back to the
+        // dashboard and re-entering worked only because getTodayStatus()
+        // (which DOES use the correct key, morning_session_id) then found
+        // that same session and populated existingSessionId above. Reading
+        // 'id' first (falling back to 'session_id' for safety) fixes the
+        // very first attempt too.
+        sid = (d['id'] ?? d['session_id']) as String? ?? '';
       }
 
       setState(() {
@@ -719,6 +741,16 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
         'psq_skin_sensitivity':     _skinSensitivity,
         'psq_muscle_pressure_pain': _musclePressurePain,
         'psq_body_tenderness':      _bodyTenderness,
+        if (_isMale) ...{
+          'genital_discomfort_vas':   _genital,
+          'urinary_symptoms_vas':     _urinary,
+          'back_hip_pain_vas':        _backHip,
+          'nocturia_count':           _nocturia,
+          'morning_erection_quality': _erection,
+          'libido_morning':           _libido,
+          'mental_drive_morning':     _drive,
+          'vitality_deficit_index': ((10 - _erection) + (10 - _libido) + (10 - _drive)) / 3,
+        },
       });
 
       // HRV now lives on its own dashboard card — always mark skipped here.
@@ -864,9 +896,10 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
                   ),
                   const SizedBox(height: 28),
                   _CheckinSlider(
-                    title: 'Pelvic Pressure',
-                    subtitle:
-                        'Any lower abdominal pressure or discomfort?',
+                    title: _isMale ? 'Pelvic / Perineal Pressure' : 'Pelvic Pressure',
+                    subtitle: _isMale
+                        ? 'Pressure, heaviness or discomfort between the scrotum and anus, or in the lower abdomen?'
+                        : 'Any lower abdominal pressure or discomfort?',
                     value: _pelvicPressure,
                     min: 0,
                     max: 10,
@@ -878,6 +911,36 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
                       _scheduleAutosave();
                     },
                   ),
+                  if (_isMale) ...[
+                    const SizedBox(height: 28),
+                    _CheckinSlider(title: 'Genital / Testicular Discomfort',
+                        subtitle: 'Any pain or aching in the testicles, penis or groin?',
+                        value: _genital, min: 0, max: 10, minLabel: 'No pain', maxLabel: 'Severe',
+                        scoreColor: _scoreColor(_genital),
+                        onChanged: (v) { setState(() => _genital = v); _scheduleAutosave(); }),
+                    const SizedBox(height: 28),
+                    _CheckinSlider(title: 'Urinary Symptoms',
+                        subtitle: 'Any burning, urgency or weak flow this morning?',
+                        value: _urinary, min: 0, max: 10, minLabel: 'None', maxLabel: 'Severe',
+                        scoreColor: _scoreColor(_urinary),
+                        onChanged: (v) { setState(() => _urinary = v); _scheduleAutosave(); }),
+                    const SizedBox(height: 28),
+                    _CheckinSlider(title: 'Lower Back / Hip Pain',
+                        subtitle: 'How stiff or painful is your lower back or hips on waking?',
+                        value: _backHip, min: 0, max: 10, minLabel: 'No pain', maxLabel: 'Severe',
+                        scoreColor: _scoreColor(_backHip),
+                        onChanged: (v) { setState(() => _backHip = v); _scheduleAutosave(); }),
+                    const SizedBox(height: 20),
+                    Row(children: [
+                      const Expanded(child: Text('Times you woke to urinate last night',
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+                      IconButton(onPressed: _nocturia > 0 ? () => setState(() => _nocturia--) : null,
+                          icon: const Icon(Icons.remove_circle_outline)),
+                      Text('$_nocturia', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                      IconButton(onPressed: _nocturia < 10 ? () => setState(() => _nocturia++) : null,
+                          icon: const Icon(Icons.add_circle_outline)),
+                    ]),
+                  ],
                   const SizedBox(height: 28),
                   _HyperalgesiaCard(
                     skinSensitivity: _skinSensitivity,
@@ -900,6 +963,26 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
                       _scheduleAutosave();
                     },
                   ),
+                  if (_isMale) ...[
+                    const SizedBox(height: 28),
+                    const Text('Vitality (higher = better)',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                    const SizedBox(height: 14),
+                    _CheckinSlider(title: 'Morning Erection Quality', subtitle: 'Firmness and presence on waking',
+                        value: _erection, min: 0, max: 10, minLabel: 'None', maxLabel: 'Strong',
+                        scoreColor: _scoreColor(10 - _erection),
+                        onChanged: (v) { setState(() => _erection = v); _scheduleAutosave(); }),
+                    const SizedBox(height: 24),
+                    _CheckinSlider(title: 'Libido / Drive', subtitle: 'Interest in intimacy today',
+                        value: _libido, min: 0, max: 10, minLabel: 'None', maxLabel: 'High',
+                        scoreColor: _scoreColor(10 - _libido),
+                        onChanged: (v) { setState(() => _libido = v); _scheduleAutosave(); }),
+                    const SizedBox(height: 24),
+                    _CheckinSlider(title: 'Mental Drive / Mood', subtitle: 'Motivation and mood on waking',
+                        value: _drive, min: 0, max: 10, minLabel: 'Low', maxLabel: 'High',
+                        scoreColor: _scoreColor(10 - _drive),
+                        onChanged: (v) { setState(() => _drive = v); _scheduleAutosave(); }),
+                  ],
                   if (_errorMsg != null) ...[
                     const SizedBox(height: 14),
                     _errorBanner(_errorMsg!),
@@ -1009,6 +1092,23 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
   String? _errorMsg;
   bool _submitting = false;
 
+  bool _isMale = false;
+  // chest
+  double _chestL = 0, _chestR = 0, _nipple = 0;
+  String? _chestLocation, _chestQuality;
+  // testicular / pelvic
+  double _testL = 0, _testR = 0, _pelvicAche = 0;
+  String? _testQuality;
+  // oily skin, urinary, sexual/energy/mood
+  double _oily = 0;
+  double _urgency = 0, _weakStream = 0, _incomplete = 0, _straining = 0;
+  int _voids = 6;
+  double _libido = 5, _ehs = 2, _energy = 5, _strength = 5, _lowMood = 0, _flushIntensity = 0;
+  bool _ehsNotAttempted = false, _drowsy = false;
+  int _flushCount = 0;
+  // red flags
+  bool _rfBlood = false, _rfTesticular = false, _rfRetention = false, _rfPriapism = false;
+
   double _breastLeft = 0;
   double _breastRight = 0;
   String? _mastalgiaSide;
@@ -1059,6 +1159,72 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
     return AppColors.riskHigh;
   }
 
+  double get _chestScore => _chestL > _chestR ? _chestL : _chestR;
+  double get _testScore =>
+      [_testL, _testR, _pelvicAche].reduce((a, b) => a > b ? a : b);
+
+  // Male GAGS: weighted (forehead×2, cheeks×2 each, nose×1, chin×1, chest/back×3) = 0–44
+  int get _gagsMale => (_acneForehead * 2 + _acneRightCheek * 2 + _acneLeftCheek * 2 +
+          _acneNose + _acneChin + _acneChestBack * 3).round();
+  String get _gagsMaleSeverity {
+    if (_gagsMale == 0) return 'None';
+    if (_gagsMale <= 18) return 'Mild';
+    if (_gagsMale <= 30) return 'Moderate';
+    if (_gagsMale <= 38) return 'Severe';
+    return 'Very severe';
+  }
+
+  int get _freqItem {
+    if (_voids <= 4) return 0;
+    if (_voids <= 6) return 1;
+    if (_voids <= 8) return 2;
+    if (_voids <= 10) return 3;
+    if (_voids <= 12) return 4;
+    return 5;
+  }
+  int get _urinaryScore =>
+      (_urgency + _weakStream + _incomplete + _straining).round() + _freqItem;
+  String get _urinarySeverity {
+    if (_urinaryScore <= 4) return 'Minimal';
+    if (_urinaryScore <= 12) return 'Mild';
+    if (_urinaryScore <= 19) return 'Moderate';
+    return 'Severe';
+  }
+  bool get _anyRedFlag => _rfBlood || _rfTesticular || _rfRetention || _rfPriapism;
+
+  double get _chestScore => _chestL > _chestR ? _chestL : _chestR;
+  double get _testScore =>
+      [_testL, _testR, _pelvicAche].reduce((a, b) => a > b ? a : b);
+
+  // Male GAGS: weighted (forehead×2, cheeks×2 each, nose×1, chin×1, chest/back×3) = 0–44
+  int get _gagsMale => (_acneForehead * 2 + _acneRightCheek * 2 + _acneLeftCheek * 2 +
+          _acneNose + _acneChin + _acneChestBack * 3).round();
+  String get _gagsMaleSeverity {
+    if (_gagsMale == 0) return 'None';
+    if (_gagsMale <= 18) return 'Mild';
+    if (_gagsMale <= 30) return 'Moderate';
+    if (_gagsMale <= 38) return 'Severe';
+    return 'Very severe';
+  }
+
+  int get _freqItem {
+    if (_voids <= 4) return 0;
+    if (_voids <= 6) return 1;
+    if (_voids <= 8) return 2;
+    if (_voids <= 10) return 3;
+    if (_voids <= 12) return 4;
+    return 5;
+  }
+  int get _urinaryScore =>
+      (_urgency + _weakStream + _incomplete + _straining).round() + _freqItem; // 0–25
+  String get _urinarySeverity {
+    if (_urinaryScore <= 4) return 'Minimal';
+    if (_urinaryScore <= 12) return 'Mild';
+    if (_urinaryScore <= 19) return 'Moderate';
+    return 'Severe';
+  }
+  bool get _anyRedFlag => _rfBlood || _rfTesticular || _rfRetention || _rfPriapism;
+
   int get _ndbpWeight {
     if (_breastPainAvg == 0) return 0;
     if (_breastPainAvg > 7.0) return 2;
@@ -1072,6 +1238,9 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
   void initState() {
     super.initState();
     _init();
+    SharedPreferences.getInstance().then((p) {
+      if (mounted) setState(() => _isMale = p.getString('user_sex') == 'male');
+    });
   }
 
   @override
@@ -1118,7 +1287,12 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
         );
         final d =
             (res['data'] as Map<String, dynamic>?) ?? res;
-        sid = d['session_id'] as String? ?? '';
+        // FIX: same bug as the morning screen — POST
+        // /checkin/session/start/ returns the id under "id", not
+        // "session_id". Reading 'id' first (falling back to
+        // 'session_id') so the very first entry into the evening
+        // check-in opens correctly instead of showing the locked state.
+        sid = (d['id'] ?? d['session_id']) as String? ?? '';
       }
 
       setState(() {
@@ -1173,6 +1347,7 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
       if (_mastalgiaQuality != null) {
         body['mastalgia_quality'] = _mastalgiaQuality;
       }
+      if (_isMale) body.addAll(_EveningExt(this)._maleEveningBody());
 
       await ApiService.saveEveningCheckinData(_sessionId!, body);
 
@@ -1189,6 +1364,22 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
 
       // Step 3: Trigger comprehensive prediction update (fire and forget)
       ApiService.triggerComprehensivePrediction();
+
+      if (_isMale && _anyRedFlag) {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.warning_amber_rounded, color: AppColors.riskHigh, size: 36),
+            title: const Text('Seek medical care now'),
+            content: const Text('You reported a symptom that needs prompt medical attention. '
+                'Please contact a clinician or go to the nearest emergency department. '
+                'Your check-in has been saved.'),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('I understand'))],
+          ),
+        );
+        if (!mounted) return;
+      }
 
       // Step 4: Navigate to summary
       if (!mounted) return;
@@ -1324,326 +1515,328 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
                   ),
                   const SizedBox(height: 28),
 
-                  // Breast soreness
-                  const Text('Breast Soreness',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.primary)),
-                  const SizedBox(height: 14),
-                  _sectionCard(
-                    titleWidget: const Text(
-                        'Cyclic Mastalgia',
+                  if (_isMale) ...(_EveningExt(this)._maleEveningSections()) else ...[
+                    // Breast soreness
+                    const Text('Breast Soreness',
                         style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                             color: AppColors.primary)),
-                    subtitle:
-                        'Rate the tenderness or pain for each side (0–10).',
-                    children: [
-                      _breastSideSlider(
-                          'Left',
-                          _breastLeft,
-                          (v) {
-                            setState(
-                                () => _breastLeft = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 16),
-                      _breastSideSlider(
-                          'Right',
-                          _breastRight,
-                          (v) {
-                            setState(
-                                () => _breastRight = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 14),
-                      const Divider(
-                          color: AppColors.divider),
-                      const SizedBox(height: 12),
-                      _mastalgiaScoreRow(),
-                      if (_breastLeft > 0 ||
-                          _breastRight > 0) ...[
-                        const SizedBox(height: 18),
+                    const SizedBox(height: 14),
+                    _sectionCard(
+                      titleWidget: const Text(
+                          'Cyclic Mastalgia',
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primary)),
+                      subtitle:
+                          'Rate the tenderness or pain for each side (0–10).',
+                      children: [
+                        _breastSideSlider(
+                            'Left',
+                            _breastLeft,
+                            (v) {
+                              setState(
+                                  () => _breastLeft = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 16),
+                        _breastSideSlider(
+                            'Right',
+                            _breastRight,
+                            (v) {
+                              setState(
+                                  () => _breastRight = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 14),
                         const Divider(
                             color: AppColors.divider),
-                        const SizedBox(height: 14),
-                        _mastalgiaQualityRow(),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Acne
-                  _sectionCard(
-                    title: 'Acne Severity',
-                    subtitle:
-                        'For each area, pick what best describes what you see.',
-                    children: [
-                      const _GagsRegionLabel(label: 'FACE'),
-                      const SizedBox(height: 10),
-                      _acneAreaSlider(
-                          'Forehead',
-                          _acneForehead,
-                          (v) {
-                            setState(
-                                () => _acneForehead = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 12),
-                      _acneAreaSlider(
-                          'Right Cheek',
-                          _acneRightCheek,
-                          (v) {
-                            setState(
-                                () => _acneRightCheek = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 12),
-                      _acneAreaSlider(
-                          'Left Cheek',
-                          _acneLeftCheek,
-                          (v) {
-                            setState(
-                                () => _acneLeftCheek = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 12),
-                      _acneAreaSlider(
-                          'Nose', _acneNose, (v) {
-                        setState(() => _acneNose = v);
-                        _scheduleAutosave();
-                      }),
-                      const SizedBox(height: 12),
-                      _acneAreaSlider(
-                          'Chin', _acneChin, (v) {
-                        setState(() => _acneChin = v);
-                        _scheduleAutosave();
-                      }),
-                      const SizedBox(height: 16),
-                      const Divider(
-                          color: AppColors.divider),
-                      const SizedBox(height: 12),
-                      const _GagsRegionLabel(
-                          label: 'CHEST & BACK'),
-                      const SizedBox(height: 10),
-                      _acneAreaSlider(
-                          'Chest & Upper Back',
-                          _acneChestBack,
-                          (v) {
-                            setState(
-                                () => _acneChestBack = v);
-                            _scheduleAutosave();
-                          }),
-                      const SizedBox(height: 16),
-                      const Divider(
-                          color: AppColors.divider),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                            color: _gagsColor
-                                .withOpacity(0.06),
-                            borderRadius:
-                                BorderRadius.circular(12),
-                            border: Border.all(
-                                color: _gagsColor
-                                    .withOpacity(0.2))),
-                        child: Row(
-                          mainAxisAlignment:
-                              MainAxisAlignment
-                                  .spaceBetween,
-                          children: [
-                            const Text('Acne Score (GAGS)',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight:
-                                        FontWeight.w600,
-                                    color: AppColors
-                                        .textMedium)),
-                            Row(children: [
-                              Text('$_gagsScore',
-                                  style: TextStyle(
-                                      fontSize: 28,
-                                      fontWeight:
-                                          FontWeight.w800,
-                                      color: _gagsColor)),
-                              const Text(' / 24',
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      color: AppColors
-                                          .textMedium)),
-                              const SizedBox(width: 10),
-                              Container(
-                                padding:
-                                    const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 5),
-                                decoration: BoxDecoration(
-                                    color: _gagsColor
-                                        .withOpacity(0.12),
-                                    borderRadius:
-                                        BorderRadius.circular(
-                                            20)),
-                                child: Text(_gagsSeverity,
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight:
-                                            FontWeight.w700,
-                                        color: _gagsColor)),
-                              ),
-                            ]),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Bloating
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                        color: AppColors.surfaceWhite,
-                        borderRadius:
-                            BorderRadius.circular(14),
-                        border: Border.all(
-                            color: AppColors.cardBorder)),
-                    child: Column(
-                      crossAxisAlignment:
-                          CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                            'Bloating Circumference Change',
-                            style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textDark)),
-                        const SizedBox(height: 4),
-                        const Text(
-                            'Abdominal circumference change in cm. Leave blank if not measured.',
-                            style: TextStyle(
-                                fontSize: 13,
-                                color:
-                                    AppColors.textMedium)),
                         const SizedBox(height: 12),
-                        TextFormField(
-                          controller: _bloatingCtrl,
-                          keyboardType:
-                              const TextInputType
-                                  .numberWithOptions(
-                                  signed: true,
-                                  decimal: true),
-                          inputFormatters: [
-                            FilteringTextInputFormatter
-                                .allow(RegExp(
-                                    r'^[+-]?\d*\.?\d*')),
-                          ],
-                          decoration: const InputDecoration(
-                            hintText: 'e.g. +2.5',
-                            hintStyle: TextStyle(
-                                color: AppColors.textHint,
-                                fontSize: 14),
-                            filled: true,
-                            fillColor:
-                                AppColors.surfaceWhite,
-                            contentPadding:
-                                EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 14),
-                            border: OutlineInputBorder(
-                              borderRadius:
-                                  BorderRadius.all(
-                                      Radius.circular(10)),
-                              borderSide: BorderSide(
-                                  color:
-                                      AppColors.inputBorder,
-                                  width: 1.5),
-                            ),
-                            enabledBorder:
-                                OutlineInputBorder(
-                              borderRadius:
-                                  BorderRadius.all(
-                                      Radius.circular(10)),
-                              borderSide: BorderSide(
-                                  color:
-                                      AppColors.inputBorder,
-                                  width: 1.5),
-                            ),
-                            focusedBorder:
-                                OutlineInputBorder(
-                              borderRadius:
-                                  BorderRadius.all(
-                                      Radius.circular(10)),
-                              borderSide: BorderSide(
-                                  color: AppColors.primary,
-                                  width: 2),
-                            ),
-                          ),
-                        ),
+                        _mastalgiaScoreRow(),
+                        if (_breastLeft > 0 ||
+                            _breastRight > 0) ...[
+                          const SizedBox(height: 18),
+                          const Divider(
+                              color: AppColors.divider),
+                          const SizedBox(height: 14),
+                          _mastalgiaQualityRow(),
+                        ],
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 24),
 
-                  // Unusual bleeding
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                        color: AppColors.surfaceWhite,
-                        borderRadius:
-                            BorderRadius.circular(14),
-                        border: Border.all(
-                            color: AppColors.cardBorder)),
-                    child: Row(
+                    // Acne
+                    _sectionCard(
+                      title: 'Acne Severity',
+                      subtitle:
+                          'For each area, pick what best describes what you see.',
                       children: [
+                        const _GagsRegionLabel(label: 'FACE'),
+                        const SizedBox(height: 10),
+                        _acneAreaSlider(
+                            'Forehead',
+                            _acneForehead,
+                            (v) {
+                              setState(
+                                  () => _acneForehead = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 12),
+                        _acneAreaSlider(
+                            'Right Cheek',
+                            _acneRightCheek,
+                            (v) {
+                              setState(
+                                  () => _acneRightCheek = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 12),
+                        _acneAreaSlider(
+                            'Left Cheek',
+                            _acneLeftCheek,
+                            (v) {
+                              setState(
+                                  () => _acneLeftCheek = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 12),
+                        _acneAreaSlider(
+                            'Nose', _acneNose, (v) {
+                          setState(() => _acneNose = v);
+                          _scheduleAutosave();
+                        }),
+                        const SizedBox(height: 12),
+                        _acneAreaSlider(
+                            'Chin', _acneChin, (v) {
+                          setState(() => _acneChin = v);
+                          _scheduleAutosave();
+                        }),
+                        const SizedBox(height: 16),
+                        const Divider(
+                            color: AppColors.divider),
+                        const SizedBox(height: 12),
+                        const _GagsRegionLabel(
+                            label: 'CHEST & BACK'),
+                        const SizedBox(height: 10),
+                        _acneAreaSlider(
+                            'Chest & Upper Back',
+                            _acneChestBack,
+                            (v) {
+                              setState(
+                                  () => _acneChestBack = v);
+                              _scheduleAutosave();
+                            }),
+                        const SizedBox(height: 16),
+                        const Divider(
+                            color: AppColors.divider),
+                        const SizedBox(height: 12),
                         Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                                color: AppColors.riskHigh
-                                    .withOpacity(0.08),
-                                borderRadius:
-                                    BorderRadius.circular(
-                                        10)),
-                            child: const Icon(
-                                Icons
-                                    .warning_amber_outlined,
-                                color: AppColors.riskHigh,
-                                size: 18)),
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment:
-                                CrossAxisAlignment.start,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                              color: _gagsColor
+                                  .withOpacity(0.06),
+                              borderRadius:
+                                  BorderRadius.circular(12),
+                              border: Border.all(
+                                  color: _gagsColor
+                                      .withOpacity(0.2))),
+                          child: Row(
+                            mainAxisAlignment:
+                                MainAxisAlignment
+                                    .spaceBetween,
                             children: [
-                              Text('Unusual Bleeding',
-                                  style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight:
-                                          FontWeight.w700,
-                                      color: AppColors
-                                          .textDark)),
-                              SizedBox(height: 2),
-                              Text(
-                                  'Any bleeding outside your normal period window today?',
+                              const Text('Acne Score (GAGS)',
                                   style: TextStyle(
                                       fontSize: 12,
+                                      fontWeight:
+                                          FontWeight.w600,
                                       color: AppColors
                                           .textMedium)),
+                              Row(children: [
+                                Text('$_gagsScore',
+                                    style: TextStyle(
+                                        fontSize: 28,
+                                        fontWeight:
+                                            FontWeight.w800,
+                                        color: _gagsColor)),
+                                const Text(' / 24',
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        color: AppColors
+                                            .textMedium)),
+                                const SizedBox(width: 10),
+                                Container(
+                                  padding:
+                                      const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 5),
+                                  decoration: BoxDecoration(
+                                      color: _gagsColor
+                                          .withOpacity(0.12),
+                                      borderRadius:
+                                          BorderRadius.circular(
+                                              20)),
+                                  child: Text(_gagsSeverity,
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight:
+                                              FontWeight.w700,
+                                          color: _gagsColor)),
+                                ),
+                              ]),
                             ],
                           ),
                         ),
-                        Switch(
-                          value: _unusualBleeding,
-                          onChanged: (v) => setState(
-                              () => _unusualBleeding = v),
-                          activeColor: AppColors.riskHigh,
-                        ),
                       ],
                     ),
-                  ),
+                    const SizedBox(height: 24),
+
+                    // Bloating
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                          color: AppColors.surfaceWhite,
+                          borderRadius:
+                              BorderRadius.circular(14),
+                          border: Border.all(
+                              color: AppColors.cardBorder)),
+                      child: Column(
+                        crossAxisAlignment:
+                            CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                              'Bloating Circumference Change',
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textDark)),
+                          const SizedBox(height: 4),
+                          const Text(
+                              'Abdominal circumference change in cm. Leave blank if not measured.',
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color:
+                                      AppColors.textMedium)),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _bloatingCtrl,
+                            keyboardType:
+                                const TextInputType
+                                    .numberWithOptions(
+                                    signed: true,
+                                    decimal: true),
+                            inputFormatters: [
+                              FilteringTextInputFormatter
+                                  .allow(RegExp(
+                                      r'^[+-]?\d*\.?\d*')),
+                            ],
+                            decoration: const InputDecoration(
+                              hintText: 'e.g. +2.5',
+                              hintStyle: TextStyle(
+                                  color: AppColors.textHint,
+                                  fontSize: 14),
+                              filled: true,
+                              fillColor:
+                                  AppColors.surfaceWhite,
+                              contentPadding:
+                                  EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 14),
+                              border: OutlineInputBorder(
+                                borderRadius:
+                                    BorderRadius.all(
+                                        Radius.circular(10)),
+                                borderSide: BorderSide(
+                                    color:
+                                        AppColors.inputBorder,
+                                    width: 1.5),
+                              ),
+                              enabledBorder:
+                                  OutlineInputBorder(
+                                borderRadius:
+                                    BorderRadius.all(
+                                        Radius.circular(10)),
+                                borderSide: BorderSide(
+                                    color:
+                                        AppColors.inputBorder,
+                                    width: 1.5),
+                              ),
+                              focusedBorder:
+                                  OutlineInputBorder(
+                                borderRadius:
+                                    BorderRadius.all(
+                                        Radius.circular(10)),
+                                borderSide: BorderSide(
+                                    color: AppColors.primary,
+                                    width: 2),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Unusual bleeding
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                          color: AppColors.surfaceWhite,
+                          borderRadius:
+                              BorderRadius.circular(14),
+                          border: Border.all(
+                              color: AppColors.cardBorder)),
+                      child: Row(
+                        children: [
+                          Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                  color: AppColors.riskHigh
+                                      .withOpacity(0.08),
+                                  borderRadius:
+                                      BorderRadius.circular(
+                                          10)),
+                              child: const Icon(
+                                  Icons
+                                      .warning_amber_outlined,
+                                  color: AppColors.riskHigh,
+                                  size: 18)),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              children: [
+                                Text('Unusual Bleeding',
+                                    style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight:
+                                            FontWeight.w700,
+                                        color: AppColors
+                                            .textDark)),
+                                SizedBox(height: 2),
+                                Text(
+                                    'Any bleeding outside your normal period window today?',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors
+                                            .textMedium)),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: _unusualBleeding,
+                            onChanged: (v) => setState(
+                                () => _unusualBleeding = v),
+                            activeColor: AppColors.riskHigh,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   if (_errorMsg != null) ...[
                     const SizedBox(height: 14),
@@ -2003,6 +2196,261 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
           ],
         ),
       );
+
+  Widget _mSlider(String t, String sub, double v, ValueChanged<double> cb,
+          {double max = 10, int? div, String lo = 'No pain', String hi = 'Worst pain',
+          bool better = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: _CheckinSlider(
+          title: t, subtitle: sub, value: v, min: 0, max: max, divisions: div,
+          minLabel: lo, maxLabel: hi,
+          scoreColor: _scoreColor(better ? max - v : v, max: max),
+          onChanged: (x) { setState(() => cb(x)); _scheduleAutosave(); },
+        ),
+      );
+
+  Widget _chips(List<String> opts, String? sel, void Function(String) cb) => Wrap(
+        spacing: 8, runSpacing: 8,
+        children: opts.map((o) => _toggleBtn(o, sel == o, () => setState(() => cb(o)))).toList(),
+      );
+
+  Widget _scoreBox(String label, String value, String suffix, String badge, Color c) =>
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: c.withOpacity(0.06), borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.withOpacity(0.2))),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Flexible(child: Text(label, style: const TextStyle(
+              fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMedium))),
+          Row(children: [
+            Text(value, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: c)),
+            Text(' $suffix', style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(color: c.withOpacity(0.12), borderRadius: BorderRadius.circular(20)),
+              child: Text(badge, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c)),
+            ),
+          ]),
+        ]),
+      );
+
+  Widget _rf(String label, bool v, ValueChanged<bool> cb) => CheckboxListTile(
+        value: v, contentPadding: EdgeInsets.zero, activeColor: AppColors.riskHigh,
+        controlAffinity: ListTileControlAffinity.leading,
+        title: Text(label, style: const TextStyle(fontSize: 14, color: AppColors.textDark)),
+        onChanged: (x) { setState(() => cb(x ?? false)); _scheduleAutosave(); },
+      );
+
+  Widget _maleAcne(String area, double v, int weight, ValueChanged<double> cb) {
+    const labels = ['No spots', 'Blackheads only', 'Small red bumps', 'Pus-filled bumps', 'Large painful lumps'];
+    return _mSlider('$area  (×$weight)', labels[v.round()], v, cb,
+        max: 4, div: 4, lo: 'No spots', hi: 'Large lumps');
+  }
+
+  List<Widget> _maleEveningSections() => [
+        // 1. Chest / breast tenderness
+        _sectionCard(
+          titleWidget: const Text('Chest / Breast Tenderness',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary)),
+          subtitle: 'Rate the tenderness or pain for each side (0–10).',
+          children: [
+            _mSlider('Left chest', '', _chestL, (x) => _chestL = x),
+            _mSlider('Right chest', '', _chestR, (x) => _chestR = x),
+            _mSlider('Nipple sensitivity (optional)', '', _nipple, (x) => _nipple = x,
+                lo: 'None', hi: 'Severe'),
+            _scoreBox('Chest Tenderness Score', _chestScore.toStringAsFixed(1), '/ 10',
+                _chestScore == 0 ? 'None' : _chestScore <= 3.5 ? 'Mild' : _chestScore <= 7 ? 'Moderate' : 'Severe',
+                _scoreColor(_chestScore)),
+            if (_chestL > 0 || _chestR > 0) ...[
+              const SizedBox(height: 14),
+              Text('Location', style: AppTextStyles.cardSubtitle.copyWith(
+                  color: AppColors.primary, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              _chips(['Unilateral', 'Bilateral'], _chestLocation, (o) => _chestLocation = o),
+              const SizedBox(height: 14),
+              Text('Quality', style: AppTextStyles.cardSubtitle.copyWith(
+                  color: AppColors.primary, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              _chips(['Sharp', 'Dull', 'Pressure'], _chestQuality, (o) => _chestQuality = o),
+            ],
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 2. Testicular & pelvic discomfort
+        _sectionCard(
+          title: 'Testicular & Pelvic Discomfort',
+          subtitle: 'Score is the highest of the three (0–10).',
+          children: [
+            _mSlider('Left testicle', '', _testL, (x) => _testL = x),
+            _mSlider('Right testicle', '', _testR, (x) => _testR = x),
+            _mSlider('Pelvic / perineal / lower-abdominal ache', '', _pelvicAche, (x) => _pelvicAche = x),
+            _scoreBox('Testicular & Pelvic Score', _testScore.toStringAsFixed(1), '/ 10',
+                _testScore == 0 ? 'None' : _testScore <= 3.5 ? 'Mild' : _testScore <= 7 ? 'Moderate' : 'Severe',
+                _scoreColor(_testScore)),
+            if (_testScore > 0) ...[
+              const SizedBox(height: 14),
+              _chips(['Sharp', 'Dull', 'Pressure', 'Heaviness'], _testQuality, (o) => _testQuality = o),
+            ],
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 3. Acne & oily skin (weighted GAGS)
+        _sectionCard(
+          title: 'Acne & Oily Skin (GAGS)',
+          subtitle: 'For each area, pick what best describes what you see.',
+          children: [
+            const _GagsRegionLabel(label: 'FACE'),
+            const SizedBox(height: 10),
+            _maleAcne('Forehead', _acneForehead, 2, (x) => _acneForehead = x),
+            _maleAcne('Right Cheek', _acneRightCheek, 2, (x) => _acneRightCheek = x),
+            _maleAcne('Left Cheek', _acneLeftCheek, 2, (x) => _acneLeftCheek = x),
+            _maleAcne('Nose', _acneNose, 1, (x) => _acneNose = x),
+            _maleAcne('Chin', _acneChin, 1, (x) => _acneChin = x),
+            const _GagsRegionLabel(label: 'CHEST & BACK'),
+            const SizedBox(height: 10),
+            _maleAcne('Chest & Upper Back', _acneChestBack, 3, (x) => _acneChestBack = x),
+            _mSlider('Oily skin (optional)', '', _oily, (x) => _oily = x, lo: 'Not oily', hi: 'Very oily'),
+            _scoreBox('Acne Score (GAGS)', '$_gagsMale', '/ 44', _gagsMaleSeverity,
+                _scoreColor(_gagsMale.toDouble(), max: 44)),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 4. Abdominal girth change
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: AppColors.surfaceWhite,
+              borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.cardBorder)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Abdominal Girth Change',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.textDark)),
+            const SizedBox(height: 4),
+            const Text('Change in cm from this morning\'s baseline. Leave blank if not measured.',
+                style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _bloatingCtrl,
+              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^[+-]?\d*\.?\d*'))],
+              decoration: const InputDecoration(hintText: 'e.g. +1.5', filled: true,
+                  fillColor: AppColors.surfaceWhite, border: OutlineInputBorder()),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 24),
+
+        // 5. Urinary symptoms (IPSS-style)
+        _sectionCard(
+          title: 'Urinary Symptoms',
+          subtitle: 'Today\'s symptoms, each 0–5. Night-time voiding is asked in the morning check-in.',
+          children: [
+            _mSlider('Urgency', 'Sudden need to urinate that is hard to delay', _urgency, (x) => _urgency = x,
+                max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Weak stream', '', _weakStream, (x) => _weakStream = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Incomplete emptying', '', _incomplete, (x) => _incomplete = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Straining to start', '', _straining, (x) => _straining = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Times you urinated today',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              IconButton(onPressed: _voids > 0 ? () => setState(() => _voids--) : null,
+                  icon: const Icon(Icons.remove_circle_outline)),
+              Text('$_voids', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              IconButton(onPressed: _voids < 30 ? () => setState(() => _voids++) : null,
+                  icon: const Icon(Icons.add_circle_outline)),
+            ]),
+            _scoreBox('Urinary Score (frequency item $_freqItem/5)', '$_urinaryScore', '/ 25',
+                _urinarySeverity, _scoreColor(_urinaryScore.toDouble(), max: 25)),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 6. Sexual function, energy & mood
+        _sectionCard(
+          title: 'Sexual Function, Energy & Mood',
+          subtitle: '',
+          children: [
+            _mSlider('Libido today', '', _libido, (x) => _libido = x, lo: 'None', hi: 'High', better: true),
+            Row(children: [
+              const Expanded(child: Text('Erection Hardness Score (0–4)',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              const Text('Not attempted', style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
+              Switch(value: _ehsNotAttempted, onChanged: (v) => setState(() => _ehsNotAttempted = v)),
+            ]),
+            if (!_ehsNotAttempted)
+              _mSlider('EHS', '0 = not enlarged … 4 = completely hard and fully rigid', _ehs,
+                  (x) => _ehs = x, max: 4, div: 4, lo: '0', hi: '4', better: true),
+            _mSlider('Evening energy', '', _energy, (x) => _energy = x, lo: 'Exhausted', hi: 'Energized', better: true),
+            _mSlider('Strength & stamina', '', _strength, (x) => _strength = x, lo: 'Very weak', hi: 'Strong', better: true),
+            _mSlider('Low mood or irritability', '', _lowMood, (x) => _lowMood = x, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Hot flushes / night sweats today',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              IconButton(onPressed: _flushCount > 0 ? () => setState(() => _flushCount--) : null,
+                  icon: const Icon(Icons.remove_circle_outline)),
+              Text('$_flushCount', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              IconButton(onPressed: _flushCount < 20 ? () => setState(() => _flushCount++) : null,
+                  icon: const Icon(Icons.add_circle_outline)),
+            ]),
+            if (_flushCount > 0)
+              _mSlider('Flush intensity', '', _flushIntensity, (x) => _flushIntensity = x, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Drowsy after dinner? (optional)',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              Switch(value: _drowsy, onChanged: (v) => setState(() => _drowsy = v)),
+            ]),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 7. Red-flag checkboxes
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: AppColors.surfaceWhite, borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _anyRedFlag ? AppColors.riskHigh : AppColors.cardBorder)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Red-Flag Symptoms',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.riskHigh)),
+            const SizedBox(height: 4),
+            const Text('Tick any that apply today.', style: AppTextStyles.cardSubtitle),
+            _rf('Blood in urine or semen', _rfBlood, (v) => _rfBlood = v),
+            _rf('Sudden severe testicular pain or swelling', _rfTesticular, (v) => _rfTesticular = v),
+            _rf('Unable to pass urine', _rfRetention, (v) => _rfRetention = v),
+            _rf('Painful erection lasting more than 4 hours', _rfPriapism, (v) => _rfPriapism = v),
+            if (_anyRedFlag) _errorBanner('Please seek medical care promptly. Don\'t wait for your next check-in.'),
+          ]),
+        ),
+      ];
+
+  Map<String, dynamic> _maleEveningBody() => {
+        'chest_left_vas': _chestL, 'chest_right_vas': _chestR,
+        'chest_tenderness_score': _chestScore, 'nipple_sensitivity_vas': _nipple,
+        if (_chestLocation != null) 'chest_pain_location': _chestLocation,
+        if (_chestQuality != null) 'chest_pain_quality': _chestQuality,
+        'testicle_left_vas': _testL, 'testicle_right_vas': _testR,
+        'pelvic_ache_vas': _pelvicAche, 'testicular_pelvic_score': _testScore,
+        if (_testQuality != null) 'testicular_pain_quality': _testQuality,
+        'gags_weighted_score': _gagsMale, 'oily_skin_vas': _oily,
+        'urinary_urgency': _urgency.round(), 'urinary_weak_stream': _weakStream.round(),
+        'urinary_incomplete_emptying': _incomplete.round(), 'urinary_straining': _straining.round(),
+        'urinary_daytime_voids': _voids, 'urinary_frequency_item': _freqItem,
+        'urinary_score': _urinaryScore,
+        'libido_vas': _libido,
+        if (!_ehsNotAttempted) 'erection_hardness_score': _ehs.round(),
+        'energy_vas': _energy, 'strength_stamina_vas': _strength,
+        'low_mood_irritability_vas': _lowMood,
+        'hot_flush_count': _flushCount, 'hot_flush_intensity_vas': _flushIntensity,
+        'post_dinner_drowsiness': _drowsy,
+        'red_flag_blood_urine_semen': _rfBlood,
+        'red_flag_testicular_pain_swelling': _rfTesticular,
+        'red_flag_urinary_retention': _rfRetention,
+        'red_flag_priapism': _rfPriapism,
+        'red_flag_any': _anyRedFlag,
+      };
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2587,4 +3035,261 @@ class _GagsRegionLabel extends StatelessWidget {
           fontWeight: FontWeight.w700,
           color: AppColors.textLight,
           letterSpacing: 0.8));
+}
+
+extension _EveningExt on _EveningCheckinState {
+  Widget _mSlider(String t, String sub, double v, ValueChanged<double> cb,
+          {double max = 10, int? div, String lo = 'No pain', String hi = 'Worst pain',
+          bool better = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: _CheckinSlider(
+          title: t, subtitle: sub, value: v, min: 0, max: max, divisions: div,
+          minLabel: lo, maxLabel: hi,
+          scoreColor: _scoreColor(better ? max - v : v, max: max),
+          onChanged: (x) { setState(() => cb(x)); _scheduleAutosave(); },
+        ),
+      );
+
+  Widget _chips(List<String> opts, String? sel, void Function(String) cb) => Wrap(
+        spacing: 8, runSpacing: 8,
+        children: opts.map((o) => _toggleBtn(o, sel == o, () => setState(() => cb(o)))).toList(),
+      );
+
+  Widget _scoreBox(String label, String value, String suffix, String badge, Color c) =>
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: c.withOpacity(0.06), borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.withOpacity(0.2))),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Flexible(child: Text(label, style: const TextStyle(
+              fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMedium))),
+          Row(children: [
+            Text(value, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: c)),
+            Text(' $suffix', style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(color: c.withOpacity(0.12), borderRadius: BorderRadius.circular(20)),
+              child: Text(badge, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c)),
+            ),
+          ]),
+        ]),
+      );
+
+  Widget _rf(String label, bool v, ValueChanged<bool> cb) => CheckboxListTile(
+        value: v, contentPadding: EdgeInsets.zero, activeColor: AppColors.riskHigh,
+        controlAffinity: ListTileControlAffinity.leading,
+        title: Text(label, style: const TextStyle(fontSize: 14, color: AppColors.textDark)),
+        onChanged: (x) { setState(() => cb(x ?? false)); _scheduleAutosave(); },
+      );
+
+  Widget _maleAcne(String area, double v, int weight, ValueChanged<double> cb) {
+    const labels = ['No spots', 'Blackheads only', 'Small red bumps', 'Pus-filled bumps', 'Large painful lumps'];
+    return _mSlider('$area  (×$weight)', labels[v.round()], v, cb,
+        max: 4, div: 4, lo: 'No spots', hi: 'Large lumps');
+  }
+
+  List<Widget> _maleEveningSections() => [
+        // 1. Chest / breast tenderness
+        _sectionCard(
+          titleWidget: const Text('Chest / Breast Tenderness',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary)),
+          subtitle: 'Rate the tenderness or pain for each side (0–10).',
+          children: [
+            _mSlider('Left chest', '', _chestL, (x) => _chestL = x),
+            _mSlider('Right chest', '', _chestR, (x) => _chestR = x),
+            _mSlider('Nipple sensitivity (optional)', '', _nipple, (x) => _nipple = x,
+                lo: 'None', hi: 'Severe'),
+            _scoreBox('Chest Tenderness Score', _chestScore.toStringAsFixed(1), '/ 10',
+                _chestScore == 0 ? 'None' : _chestScore <= 3.5 ? 'Mild' : _chestScore <= 7 ? 'Moderate' : 'Severe',
+                _scoreColor(_chestScore)),
+            if (_chestL > 0 || _chestR > 0) ...[
+              const SizedBox(height: 14),
+              Text('Location', style: AppTextStyles.cardSubtitle.copyWith(
+                  color: AppColors.primary, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              _chips(['Unilateral', 'Bilateral'], _chestLocation, (o) => _chestLocation = o),
+              const SizedBox(height: 14),
+              Text('Quality', style: AppTextStyles.cardSubtitle.copyWith(
+                  color: AppColors.primary, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              _chips(['Sharp', 'Dull', 'Pressure'], _chestQuality, (o) => _chestQuality = o),
+            ],
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 2. Testicular & pelvic discomfort
+        _sectionCard(
+          title: 'Testicular & Pelvic Discomfort',
+          subtitle: 'Score is the highest of the three (0–10).',
+          children: [
+            _mSlider('Left testicle', '', _testL, (x) => _testL = x),
+            _mSlider('Right testicle', '', _testR, (x) => _testR = x),
+            _mSlider('Pelvic / perineal / lower-abdominal ache', '', _pelvicAche, (x) => _pelvicAche = x),
+            _scoreBox('Testicular & Pelvic Score', _testScore.toStringAsFixed(1), '/ 10',
+                _testScore == 0 ? 'None' : _testScore <= 3.5 ? 'Mild' : _testScore <= 7 ? 'Moderate' : 'Severe',
+                _scoreColor(_testScore)),
+            if (_testScore > 0) ...[
+              const SizedBox(height: 14),
+              _chips(['Sharp', 'Dull', 'Pressure', 'Heaviness'], _testQuality, (o) => _testQuality = o),
+            ],
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 3. Acne & oily skin
+        _sectionCard(
+          title: 'Acne & Oily Skin (GAGS)',
+          subtitle: 'For each area, pick what best describes what you see.',
+          children: [
+            const _GagsRegionLabel(label: 'FACE'),
+            const SizedBox(height: 10),
+            _maleAcne('Forehead', _acneForehead, 2, (x) => _acneForehead = x),
+            _maleAcne('Right Cheek', _acneRightCheek, 2, (x) => _acneRightCheek = x),
+            _maleAcne('Left Cheek', _acneLeftCheek, 2, (x) => _acneLeftCheek = x),
+            _maleAcne('Nose', _acneNose, 1, (x) => _acneNose = x),
+            _maleAcne('Chin', _acneChin, 1, (x) => _acneChin = x),
+            const _GagsRegionLabel(label: 'CHEST & BACK'),
+            const SizedBox(height: 10),
+            _maleAcne('Chest & Upper Back', _acneChestBack, 3, (x) => _acneChestBack = x),
+            _mSlider('Oily skin (optional)', '', _oily, (x) => _oily = x, lo: 'Not oily', hi: 'Very oily'),
+            _scoreBox('Acne Score (GAGS)', '$_gagsMale', '/ 44', _gagsMaleSeverity,
+                _scoreColor(_gagsMale.toDouble(), max: 44)),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 4. Abdominal girth change
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: AppColors.surfaceWhite,
+              borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.cardBorder)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Abdominal Girth Change',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.textDark)),
+            const SizedBox(height: 4),
+            const Text("Change in cm from this morning's baseline. Leave blank if not measured.",
+                style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _bloatingCtrl,
+              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^[+-]?\d*\.?\d*'))],
+              decoration: const InputDecoration(hintText: 'e.g. +1.5', filled: true,
+                  fillColor: AppColors.surfaceWhite, border: OutlineInputBorder()),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 24),
+
+        // 5. Urinary symptoms
+        _sectionCard(
+          title: 'Urinary Symptoms',
+          subtitle: "Today's symptoms, each 0–5. Night-time voiding is asked in the morning check-in.",
+          children: [
+            _mSlider('Urgency', 'Sudden need to urinate that is hard to delay', _urgency, (x) => _urgency = x,
+                max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Weak stream', '', _weakStream, (x) => _weakStream = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Incomplete emptying', '', _incomplete, (x) => _incomplete = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            _mSlider('Straining to start', '', _straining, (x) => _straining = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Times you urinated today',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              IconButton(onPressed: _voids > 0 ? () => setState(() => _voids--) : null,
+                  icon: const Icon(Icons.remove_circle_outline)),
+              Text('$_voids', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              IconButton(onPressed: _voids < 30 ? () => setState(() => _voids++) : null,
+                  icon: const Icon(Icons.add_circle_outline)),
+            ]),
+            _scoreBox('Urinary Score (frequency item $_freqItem/5)', '$_urinaryScore', '/ 25',
+                _urinarySeverity, _scoreColor(_urinaryScore.toDouble(), max: 25)),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 6. Sexual function, energy & mood
+        _sectionCard(
+          title: 'Sexual Function, Energy & Mood',
+          subtitle: '',
+          children: [
+            _mSlider('Libido today', '', _libido, (x) => _libido = x, lo: 'None', hi: 'High', better: true),
+            Row(children: [
+              const Expanded(child: Text('Erection Hardness Score (0–4)',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              const Text('Not attempted', style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
+              Switch(value: _ehsNotAttempted, onChanged: (v) => setState(() => _ehsNotAttempted = v)),
+            ]),
+            if (!_ehsNotAttempted)
+              _mSlider('EHS', '0 = not enlarged … 4 = completely hard and fully rigid', _ehs,
+                  (x) => _ehs = x, max: 4, div: 4, lo: '0', hi: '4', better: true),
+            _mSlider('Evening energy', '', _energy, (x) => _energy = x, lo: 'Exhausted', hi: 'Energized', better: true),
+            _mSlider('Strength & stamina', '', _strength, (x) => _strength = x, lo: 'Very weak', hi: 'Strong', better: true),
+            _mSlider('Low mood or irritability', '', _lowMood, (x) => _lowMood = x, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Hot flushes / night sweats today',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              IconButton(onPressed: _flushCount > 0 ? () => setState(() => _flushCount--) : null,
+                  icon: const Icon(Icons.remove_circle_outline)),
+              Text('$_flushCount', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              IconButton(onPressed: _flushCount < 20 ? () => setState(() => _flushCount++) : null,
+                  icon: const Icon(Icons.add_circle_outline)),
+            ]),
+            if (_flushCount > 0)
+              _mSlider('Flush intensity', '', _flushIntensity, (x) => _flushIntensity = x, lo: 'None', hi: 'Severe'),
+            Row(children: [
+              const Expanded(child: Text('Drowsy after dinner? (optional)',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
+              Switch(value: _drowsy, onChanged: (v) => setState(() => _drowsy = v)),
+            ]),
+          ],
+        ),
+        const SizedBox(height: 24),
+
+        // 7. Red-flag checkboxes
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: AppColors.surfaceWhite, borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _anyRedFlag ? AppColors.riskHigh : AppColors.cardBorder)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Red-Flag Symptoms',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.riskHigh)),
+            const SizedBox(height: 4),
+            const Text('Tick any that apply today.', style: AppTextStyles.cardSubtitle),
+            _rf('Blood in urine or semen', _rfBlood, (v) => _rfBlood = v),
+            _rf('Sudden severe testicular pain or swelling', _rfTesticular, (v) => _rfTesticular = v),
+            _rf('Unable to pass urine', _rfRetention, (v) => _rfRetention = v),
+            _rf('Painful erection lasting more than 4 hours', _rfPriapism, (v) => _rfPriapism = v),
+            if (_anyRedFlag) _errorBanner("Please seek medical care promptly. Don't wait for your next check-in."),
+          ]),
+        ),
+      ];
+
+  Map<String, dynamic> _maleEveningBody() => {
+        'chest_left_vas': _chestL, 'chest_right_vas': _chestR,
+        'chest_tenderness_score': _chestScore, 'nipple_sensitivity_vas': _nipple,
+        if (_chestLocation != null) 'chest_pain_location': _chestLocation,
+        if (_chestQuality != null) 'chest_pain_quality': _chestQuality,
+        'testicle_left_vas': _testL, 'testicle_right_vas': _testR,
+        'pelvic_ache_vas': _pelvicAche, 'testicular_pelvic_score': _testScore,
+        if (_testQuality != null) 'testicular_pain_quality': _testQuality,
+        'gags_weighted_score': _gagsMale, 'oily_skin_vas': _oily,
+        'urinary_urgency': _urgency.round(), 'urinary_weak_stream': _weakStream.round(),
+        'urinary_incomplete_emptying': _incomplete.round(), 'urinary_straining': _straining.round(),
+        'urinary_daytime_voids': _voids, 'urinary_frequency_item': _freqItem,
+        'urinary_score': _urinaryScore,
+        'libido_vas': _libido,
+        if (!_ehsNotAttempted) 'erection_hardness_score': _ehs.round(),
+        'energy_vas': _energy, 'strength_stamina_vas': _strength,
+        'low_mood_irritability_vas': _lowMood,
+        'hot_flush_count': _flushCount, 'hot_flush_intensity_vas': _flushIntensity,
+        'post_dinner_drowsiness': _drowsy,
+        'red_flag_blood_urine_semen': _rfBlood,
+        'red_flag_testicular_pain_swelling': _rfTesticular,
+        'red_flag_urinary_retention': _rfRetention,
+        'red_flag_priapism': _rfPriapism,
+        'red_flag_any': _anyRedFlag,
+      };
 }

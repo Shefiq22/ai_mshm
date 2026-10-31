@@ -58,7 +58,7 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
   // ── capture ───────────────────────────────────────────────────────────────
   Timer? _captureTimer;
   int    _captureSeconds = 0;
-  int    get _targetSeconds => widget.isOnboarding ? 120 : 60;
+  int    get _targetSeconds => 120;
 
   double _signalQualityPct = 0;
   int    _signalFrameCount = 0;

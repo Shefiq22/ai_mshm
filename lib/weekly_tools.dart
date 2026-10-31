@@ -18,8 +18,6 @@ class Ref<T> {
   Ref(this.value);
 }
 
-String get _todayKey => DateTime.now().toIso8601String().substring(0, 10);
-
 /// Day-window cooldown (used by Hirsutism/weekly and Mental Wellness/Sleep
 /// daily tools) — compares calendar days, not elapsed hours, so a tool
 /// logged at 11:59pm still frees up right after midnight.
@@ -27,12 +25,36 @@ int? _daysLeftFromDate(String? dateStr, {int windowDays = 7}) {
   if (dateStr == null || dateStr.isEmpty) return null;
   final submitted = DateTime.tryParse(dateStr);
   if (submitted == null) return null;
+  return _daysLeftFromDateTime(submitted, windowDays: windowDays);
+}
+
+/// Same as [_daysLeftFromDate] but takes an already-parsed [DateTime]
+/// directly — used for the locally-persisted "last completed" timestamps
+/// so the countdown can be recomputed live on every rebuild instead of
+/// only once when the screen first loads.
+int? _daysLeftFromDateTime(DateTime? submitted, {int windowDays = 7}) {
+  if (submitted == null) return null;
   final today    = DateTime.now();
   final dayKey   = DateTime(today.year, today.month, today.day);
   final daySub   = DateTime(submitted.year, submitted.month, submitted.day);
   final daysSince = dayKey.difference(daySub).inDays;
   if (daysSince >= windowDays) return null;
   return windowDays - daysSince;
+}
+
+/// Like [_daysLeftFromDateTime] but returns the exact Duration remaining
+/// until the day-window resets (midnight, windowDays days after the day
+/// the tool was completed) instead of a whole-day count. This lets the UI
+/// show a real hours/minutes countdown that ticks down smoothly instead of
+/// jumping straight from "1 day" to "Due" at midnight.
+Duration? _timeLeftFromDateTime(DateTime? submitted, {int windowDays = 7}) {
+  if (submitted == null) return null;
+  final now       = DateTime.now();
+  final daySub    = DateTime(submitted.year, submitted.month, submitted.day);
+  final resetAt   = daySub.add(Duration(days: windowDays));
+  final remaining = resetAt.difference(now);
+  if (remaining <= Duration.zero) return null;
+  return remaining;
 }
 
 /// A field only counts as "logged" if the key exists AND its value is
@@ -64,6 +86,19 @@ Future<DateTime?> _lastCompletedAt(String tool) async {
   return DateTime.tryParse(stored);
 }
 
+/// Persists the Mood Check's raw valence (1-9 scale) plus the exact
+/// submission timestamp, so the dashboard's Today's Summary "Mood" tile
+/// can read today's mood straight from the Daily Continuous Tools Mood
+/// Check as its primary source.
+Future<void> _persistMoodCheckToday(double valence, double arousal) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('mood_check_today', jsonEncode({
+    'valence': valence,
+    'arousal': arousal,
+    'timestamp': DateTime.now().toIso8601String(),
+  }));
+}
+
 Duration? _cooldownRemaining(DateTime? last, Duration cooldown) {
   if (last == null) return null;
   final elapsed = DateTime.now().difference(last);
@@ -72,6 +107,11 @@ Duration? _cooldownRemaining(DateTime? last, Duration cooldown) {
 }
 
 String _formatCooldown(Duration d) {
+  if (d.inDays >= 1) {
+    final days = d.inDays;
+    final h = d.inHours % 24;
+    return h > 0 ? '${days}d ${h}h' : '${days}d';
+  }
   if (d.inHours >= 1) {
     final h = d.inHours;
     final m = d.inMinutes % 60;
@@ -81,23 +121,47 @@ String _formatCooldown(Duration d) {
   return '${m}m';
 }
 
+// ── day-window "done" cache (weekly + daily tools) ─────────────────────────
+//
+// FIX: the previous version of these helpers stored/read under the key
+// 'weekly_tool_${_todayKey}_$tool', where `_todayKey` is *today's* date
+// evaluated fresh every time it's read. That's fine the same day a tool is
+// completed, but the moment the calendar date rolls over, `_loadDayDone`
+// looks up a key for the *new* day — which was never written — so it
+// always came back "not done," even though the real cooldown (7 days for
+// mFG, 1 day for PHQ-4/Sleep) hadn't actually expired yet. That's what was
+// flipping cards back to the orange "Due" state the very next day instead
+// of staying ticked for the full window.
+//
+// The fix: use one stable key per tool (not date-suffixed) and store the
+// completion *timestamp* as the value. Every read then computes "days
+// since that timestamp" against `windowDays`, the same way the server-side
+// date fields already do.
 Future<void> _persistDayDone(String tool) async {
   final prefs = await SharedPreferences.getInstance();
-  await prefs.setString('weekly_tool_${_todayKey}_$tool', DateTime.now().toIso8601String());
+  await prefs.setString('tool_done_$tool', DateTime.now().toIso8601String());
 }
 
 Future<void> _clearDayDone(String tool) async {
   final prefs = await SharedPreferences.getInstance();
-  await prefs.remove('weekly_tool_${_todayKey}_$tool');
+  await prefs.remove('tool_done_$tool');
 }
 
-Future<bool> _loadDayDone(String tool) async {
+/// Returns the raw persisted completion timestamp for [tool], or null if
+/// never completed (or cleared). Exposed separately from [_loadDayDone] so
+/// callers that need a live, ticking "days left" display can recompute it
+/// on every rebuild from this fixed point in time, rather than only once
+/// when the screen loads.
+Future<DateTime?> _loadDayDoneAt(String tool) async {
   final prefs = await SharedPreferences.getInstance();
-  final stored = prefs.getString('weekly_tool_${_todayKey}_$tool');
-  if (stored == null) return false;
-  final dt = DateTime.tryParse(stored);
-  if (dt == null) return false;
-  return DateTime.now().difference(dt).inDays < 7;
+  final stored = prefs.getString('tool_done_$tool');
+  if (stored == null) return null;
+  return DateTime.tryParse(stored);
+}
+
+Future<bool> _loadDayDone(String tool, {int windowDays = 7}) async {
+  final at = await _loadDayDoneAt(tool);
+  return _daysLeftFromDateTime(at, windowDays: windowDays) != null;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -114,26 +178,50 @@ class WeeklyToolsScreen extends StatefulWidget {
 
 class _WeeklyToolsScreenState extends State<WeeklyToolsScreen> {
   bool   _loadingMfg   = true;
-  bool   _mfgDone      = false;
-  int    _mfgDaysLeft  = 0;
+  // FIX: store the raw completion timestamp instead of a precomputed
+  // "days left" int. A precomputed number never changes once set, so the
+  // card would show the same "Available again in 6 days" forever until
+  // the screen was fully reloaded. Storing the timestamp and recomputing
+  // days-left inside build() (driven by the periodic _tickTimer below)
+  // makes the countdown actually advance as time passes.
+  DateTime? _mfgLastAt;
   int    _mfgLastScore = 0;
   String _mfgLastSev   = '';
+
+  Timer? _tickTimer;
+
+  bool get _mfgDone => _mfgTimeLeft != null;
+  Duration? get _mfgTimeLeft => _timeLeftFromDateTime(_mfgLastAt, windowDays: 7);
 
   @override
   void initState() {
     super.initState();
     _loadMfg();
+    // Refreshes the on-screen countdown periodically so it visibly ticks
+    // down rather than staying frozen at whatever value was true when the
+    // screen first opened.
+    _tickTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tickTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadMfg() async {
     setState(() => _loadingMfg = true);
 
-    // Fast local paint only — corrected by the server call below.
-    final cached = await _loadDayDone('mfg');
-    if (mounted) setState(() => _mfgDone = cached);
+    // FIX: local cache is now authoritative for "done" — it's written the
+    // instant submission succeeds, so the card flips to ticked/green
+    // immediately without waiting on a (possibly cold-starting) server
+    // round trip, and a slow or empty server response can no longer
+    // silently revoke a completion that really happened.
+    final cachedAt = await _loadDayDoneAt('mfg');
 
-    bool serverDone = false;
-    int  daysLeft   = 0;
+    DateTime? serverAt;
     try {
       final res = await ApiService.getMfg();
       debugPrint('>>> WeeklyTools getMfg: ${jsonEncode(res)}');
@@ -147,10 +235,9 @@ class _WeeklyToolsScreenState extends State<WeeklyToolsScreen> {
         final dateStr = data['assessed_date'] as String?
             ?? data['submitted_at']            as String?
             ?? data['created_at']              as String?;
-        final left = _daysLeftFromDate(dateStr); // weekly = default 7-day window
-        if (left != null) {
-          serverDone = true;
-          daysLeft   = left;
+        final parsed = dateStr != null ? DateTime.tryParse(dateStr) : null;
+        if (parsed != null && _timeLeftFromDateTime(parsed, windowDays: 7) != null) {
+          serverAt = parsed;
           _mfgLastScore = ((data['mfg_total_score'] as num?)
               ?? (data['total_score'] as num?)
               ?? (data['score'] as num?)
@@ -163,14 +250,21 @@ class _WeeklyToolsScreenState extends State<WeeklyToolsScreen> {
       debugPrint('>>> WeeklyTools getMfg error: $e');
     }
 
-    // Server wins — overwrite local cache to match reality.
-    serverDone ? await _persistDayDone('mfg') : await _clearDayDone('mfg');
+    // Trust whichever timestamp is more recent / more complete — the local
+    // cache if the server call failed or hasn't caught up yet, the server
+    // value if it knows about a completion this device's cache doesn't
+    // (e.g. logged in on a new device).
+    final resolved = [cachedAt, serverAt].whereType<DateTime>().fold<DateTime?>(
+        null, (best, dt) => best == null || dt.isAfter(best) ? dt : best);
+
+    if (resolved != null && resolved != cachedAt) {
+      await _persistDayDone('mfg');
+    }
 
     if (mounted) {
       setState(() {
-        _mfgDone     = serverDone;
-        _mfgDaysLeft = daysLeft;
-        _loadingMfg  = false;
+        _mfgLastAt  = resolved;
+        _loadingMfg = false;
       });
     }
   }
@@ -243,7 +337,7 @@ class _WeeklyToolsScreenState extends State<WeeklyToolsScreen> {
                           title: 'Hirsutism Score',
                           subtitle: 'Rate hair growth across different areas',
                           availabilityText:
-                              'Available again in $_mfgDaysLeft day${_mfgDaysLeft == 1 ? '' : 's'}',
+                              'Available again in ${_formatCooldown(_mfgTimeLeft ?? Duration.zero)}',
                           lastScore: _mfgLastScore,
                           lastSeverity: _mfgLastSev,
                         )
@@ -261,7 +355,11 @@ class _WeeklyToolsScreenState extends State<WeeklyToolsScreen> {
                           onTap: () async {
                             final saved = await Navigator.pushNamed(context, AppRoutes.mfgScreen);
                             if (saved == true) {
+                              // Flip to ticked immediately — don't wait on
+                              // the network round trip in _loadMfg, which
+                              // may be delayed by a cold-starting backend.
                               await _persistDayDone('mfg');
+                              if (mounted) setState(() => _mfgLastAt = DateTime.now());
                               await _loadMfg();
                             }
                           },
@@ -293,35 +391,62 @@ class DailyToolsScreen extends StatefulWidget {
 
 class _DailyToolsScreenState extends State<DailyToolsScreen> {
   bool _loadingDaily = true;
-  bool _phq4Done     = false;
-  int  _phq4DaysLeft = 0;
-  bool _sleepDone     = false;
-  int  _sleepDaysLeft = 0;
+  // FIX: same reasoning as WeeklyToolsScreen — store the raw completion
+  // timestamp so "days left" (here, effectively "hours until midnight")
+  // is recomputed live on every rebuild instead of frozen at load time.
+  DateTime? _phq4LastAt;
+  DateTime? _sleepLastAt;
+
+  Timer? _tickTimer;
+
+  bool get _phq4Done  => _phq4TimeLeft != null;
+  Duration? get _phq4TimeLeft => _timeLeftFromDateTime(_phq4LastAt, windowDays: 1);
+  bool get _sleepDone  => _sleepTimeLeft != null;
+  Duration? get _sleepTimeLeft => _timeLeftFromDateTime(_sleepLastAt, windowDays: 1);
 
   @override
   void initState() {
     super.initState();
     _loadDaily();
+    _tickTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
-  /// Mental Wellness (PHQ-4) + Sleep Quality: real once-a-day tools,
-  /// reconciled against the server via /mood/history and
-  /// /checkin/summary/<date>/, using the value-not-just-key check above.
+  @override
+  void dispose() {
+    _tickTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Mental Wellness (PHQ-4) + Sleep Quality: real once-a-day tools.
+  ///
+  /// FIX: this used to rely entirely on network calls (/mood/history and
+  /// /checkin/summary/<date>/) with no local fallback, so a slow or
+  /// cold-starting backend — or simple read-after-write lag right after
+  /// submitting — would make a tool you just completed show as "Due"
+  /// (orange) again until the server finally caught up. Now the locally
+  /// persisted completion timestamp (written the instant submission
+  /// succeeds) is folded in as well, so the card stays ticked from the
+  /// moment you finish the tool, regardless of server latency.
   Future<void> _loadDaily() async {
     setState(() => _loadingDaily = true);
 
-    bool phq4 = false, sleep = false;
-    int  phq4Days = 0, sleepDays = 0;
+    final cachedPhq4At  = await _loadDayDoneAt('phq4');
+    final cachedSleepAt = await _loadDayDoneAt('sleep');
+
+    DateTime? serverPhq4At;
+    DateTime? serverSleepAt;
 
     void apply(Map<String, dynamic> entry, String dateStr) {
-      final daysLeft = _daysLeftFromDate(dateStr, windowDays: 1);
-      if (daysLeft == null) return;
+      final at = DateTime.tryParse(dateStr);
+      if (at == null || _timeLeftFromDateTime(at, windowDays: 1) == null) return;
       if (_hasValue(entry, 'phq4_item1', 'phq4Item1')) {
-        phq4 = true; phq4Days = daysLeft;
+        serverPhq4At = at;
       }
       if (_hasValue(entry, 'sleep_quality', 'sleepQuality') ||
           _hasValue(entry, 'sleep_satisfaction', 'sleepSatisfaction')) {
-        sleep = true; sleepDays = daysLeft;
+        serverSleepAt = at;
       }
     }
 
@@ -352,7 +477,7 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
       debugPrint('>>> DailyTools moodHistory error: $e');
     }
 
-    if (!phq4 || !sleep) {
+    if (serverPhq4At == null || serverSleepAt == null) {
       try {
         final res = await ApiService.getCheckinSummary(ApiService.todayIso);
         debugPrint('>>> DailyTools checkinSummary: ${jsonEncode(res)}');
@@ -365,10 +490,26 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
       }
     }
 
+    DateTime? later(DateTime? a, DateTime? b) {
+      if (a == null) return b;
+      if (b == null) return a;
+      return a.isAfter(b) ? a : b;
+    }
+
+    final resolvedPhq4  = later(cachedPhq4At, serverPhq4At);
+    final resolvedSleep = later(cachedSleepAt, serverSleepAt);
+
+    if (resolvedPhq4 != null && resolvedPhq4 != cachedPhq4At) {
+      await _persistDayDone('phq4');
+    }
+    if (resolvedSleep != null && resolvedSleep != cachedSleepAt) {
+      await _persistDayDone('sleep');
+    }
+
     if (mounted) {
       setState(() {
-        _phq4Done = phq4; _phq4DaysLeft = phq4Days;
-        _sleepDone = sleep; _sleepDaysLeft = sleepDays;
+        _phq4LastAt  = resolvedPhq4;
+        _sleepLastAt = resolvedSleep;
         _loadingDaily = false;
       });
     }
@@ -444,7 +585,7 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
                           title: 'Mental Wellness',
                           subtitle: 'How have you been feeling emotionally?',
                           availabilityText:
-                              'Available again in $_phq4DaysLeft day${_phq4DaysLeft == 1 ? '' : 's'}',
+                              'Available again in ${_formatCooldown(_phq4TimeLeft ?? Duration.zero)}',
                           lastScore: null,
                           lastSeverity: '',
                         )
@@ -463,6 +604,7 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
                             final saved = await Navigator.pushNamed(context, AppRoutes.phq4Screen);
                             if (saved == true) {
                               await _persistDayDone('phq4');
+                              if (mounted) setState(() => _phq4LastAt = DateTime.now());
                               await _loadDaily();
                             }
                           },
@@ -478,7 +620,7 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
                           title: 'Sleep Quality',
                           subtitle: 'How well did you sleep last night?',
                           availabilityText:
-                              'Available again in $_sleepDaysLeft day${_sleepDaysLeft == 1 ? '' : 's'}',
+                              'Available again in ${_formatCooldown(_sleepTimeLeft ?? Duration.zero)}',
                           lastScore: null,
                           lastSeverity: '',
                         )
@@ -499,6 +641,7 @@ class _DailyToolsScreenState extends State<DailyToolsScreen> {
                             final saved = await Navigator.pushNamed(context, AppRoutes.sleepSatisfactionScreen);
                             if (saved == true) {
                               await _persistDayDone('sleep');
+                              if (mounted) setState(() => _sleepLastAt = DateTime.now());
                               await _loadDaily();
                             }
                           },
@@ -533,15 +676,37 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
   static const _focusCooldown = Duration(hours: 1);
 
   bool      _loadingMood = true;
-  Duration? _moodCooldownLeft;
+  // FIX: store the last-completed DateTime rather than a precomputed
+  // Duration. A Duration snapshot never shrinks on its own — recomputing
+  // "cooldown - elapsed" fresh on every rebuild (driven by _tickTimer) is
+  // what actually makes "59m" count down to "58m", "57m", etc. instead of
+  // staying frozen at whatever it was when the screen opened.
+  DateTime? _moodLastCompleted;
 
   bool      _loadingFocus = true;
-  Duration? _focusCooldownLeft;
+  DateTime? _focusLastCompleted;
+
+  Timer? _tickTimer;
+
+  Duration? get _moodCooldownLeft => _cooldownRemaining(_moodLastCompleted, _moodCooldown);
+  Duration? get _focusCooldownLeft => _cooldownRemaining(_focusLastCompleted, _focusCooldown);
 
   @override
   void initState() {
     super.initState();
     _loadAll();
+    // Ticks once per second so the "Next check-in in Xh Ym" text visibly
+    // counts down in real time rather than only updating when the screen
+    // is reopened.
+    _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tickTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadAll() => Future.wait([_loadMoodCooldown(), _loadFocusCooldown()]);
@@ -551,7 +716,7 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
     final last = await _lastCompletedAt('mood');
     if (mounted) {
       setState(() {
-        _moodCooldownLeft = _cooldownRemaining(last, _moodCooldown);
+        _moodLastCompleted = last;
         _loadingMood = false;
       });
     }
@@ -562,7 +727,7 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
     final last = await _lastCompletedAt('focus');
     if (mounted) {
       setState(() {
-        _focusCooldownLeft = _cooldownRemaining(last, _focusCooldown);
+        _focusLastCompleted = last;
         _loadingFocus = false;
       });
     }
@@ -570,6 +735,9 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final moodCooldownLeft = _moodCooldownLeft;
+    final focusCooldownLeft = _focusCooldownLeft;
+
     return Scaffold(
       body: Column(children: [
         Container(
@@ -630,13 +798,13 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
 
               _loadingMood
                   ? const _LoadingCard(title: 'Mood Check')
-                  : _moodCooldownLeft != null
+                  : moodCooldownLeft != null
                       ? _LockedCard(
                           icon: Icons.grid_view_outlined,
                           title: 'Mood Check',
                           subtitle: 'How are you feeling right now?',
                           availabilityText:
-                              'Next check-in in ${_formatCooldown(_moodCooldownLeft!)}',
+                              'Next check-in in ${_formatCooldown(moodCooldownLeft)}',
                           lastScore: null,
                           lastSeverity: '',
                         )
@@ -655,7 +823,7 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
                             final saved = await Navigator.pushNamed(context, AppRoutes.affectGridScreen);
                             if (saved == true) {
                               await _persistLastCompletedAt('mood');
-                              await _loadMoodCooldown();
+                              if (mounted) setState(() => _moodLastCompleted = DateTime.now());
                             }
                           },
                         ),
@@ -663,13 +831,13 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
 
               _loadingFocus
                   ? const _LoadingCard(title: 'Focus & Memory')
-                  : _focusCooldownLeft != null
+                  : focusCooldownLeft != null
                       ? _LockedCard(
                           icon: Icons.lightbulb_outline,
                           title: 'Focus & Memory',
                           subtitle: 'How sharp do you feel right now?',
                           availabilityText:
-                              'Next check-in in ${_formatCooldown(_focusCooldownLeft!)}',
+                              'Next check-in in ${_formatCooldown(focusCooldownLeft)}',
                           lastScore: null,
                           lastSeverity: '',
                         )
@@ -688,7 +856,7 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
                             final saved = await Navigator.pushNamed(context, AppRoutes.cognitiveLoadScreen);
                             if (saved == true) {
                               await _persistLastCompletedAt('focus');
-                              await _loadFocusCooldown();
+                              if (mounted) setState(() => _focusLastCompleted = DateTime.now());
                             }
                           },
                         ),
@@ -1008,8 +1176,11 @@ class _MfgScreenState extends State<MfgScreen> {
   String? _errorMsg;
   CategorizedMoodRisks? _categorizedRisks;
   final Map<int, int> _scores = {};
+  bool _isMale = false;
+  String? _trendLabel;
+  String _trendDetail = '';
 
-  static const _zones = [
+  static const _zonesFemale = [
     _Zone('Upper Lip',     'Above the lip, below the nose',      '👄', 'mfg_upper_lip'),
     _Zone('Chin',          'Chin and jawline area',               '👄', 'mfg_chin'),
     _Zone('Chest',         'Between and around the breasts',      '🫁', 'mfg_chest'),
@@ -1020,18 +1191,73 @@ class _MfgScreenState extends State<MfgScreen> {
     _Zone('Upper Arm',     'Shoulders to elbows',                 '💪', 'mfg_upper_arm'),
     _Zone('Thigh',         'Upper inner and outer thighs',        '🦵', 'mfg_thigh'),
   ];
+  static const _zonesMale = [
+    _Zone('Upper Lip / Mustache', 'Above the lip, below the nose',            '👄', 'mfg_upper_lip'),
+    _Zone('Chin / Beard',         'Chin, jawline and cheeks (full beard area)', '🧔', 'mfg_chin'),
+    _Zone('Chest',                'Across the chest and around the nipples',   '🫁', 'mfg_chest'),
+    _Zone('Upper Back',           'Upper back and shoulders',                  '🔙', 'mfg_upper_back'),
+    _Zone('Lower Back',           'Lower back and buttocks',                   '⬇️', 'mfg_lower_back'),
+    _Zone('Upper Abdomen',        'Above the navel',                           '⬆️', 'mfg_upper_abdomen'),
+    _Zone('Lower Abdomen',        'Below the navel',                           '⬇️', 'mfg_lower_abdomen'),
+    _Zone('Upper Arm',            'Shoulders to elbows',                       '💪', 'mfg_upper_arm'),
+    _Zone('Thigh',                'Upper inner and outer thighs',              '🦵', 'mfg_thigh'),
+  ];
+  List<_Zone> get _zones => _isMale ? _zonesMale : _zonesFemale;
 
   int    get _total => _scores.values.fold(0, (a, b) => a + b);
   String get _interpretation {
+    if (_isMale) return _trendLabel ?? 'Baseline';
     if (_total < 8)  return 'Normal';
     if (_total < 15) return 'Mild';
     if (_total < 20) return 'Moderate';
     return 'Severe';
   }
   Color get _interpretationColor {
+    if (_isMale) {
+      if (_trendLabel == 'Decreasing') return AppColors.riskHigh;
+      if (_trendLabel == 'Increasing') return AppColors.warningAmber;
+      if (_trendLabel == 'Stable') return AppColors.riskLow;
+      return AppColors.textMedium;
+    }
     if (_total < 8)  return AppColors.riskLow;
     if (_total < 15) return AppColors.warningAmber;
     return AppColors.riskHigh;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) {
+      if (mounted) setState(() => _isMale = p.getString('user_sex') == 'male');
+    });
+  }
+
+  Future<void> _computeMaleTrend() async {
+    final prefs = await SharedPreferences.getInstance();
+    List history = [];
+    try { history = jsonDecode(prefs.getString('male_hair_pattern_history') ?? '[]') as List; } catch (_) {}
+    final totals = history.map((e) => (e['total'] as num).toDouble()).toList();
+    if (totals.length < 2) {
+      _trendLabel = 'Setting baseline';
+      _trendDetail = 'Week ${totals.length + 1} of your baseline. Changes are tracked against your own baseline.';
+    } else {
+      final baseList = totals.take(4).toList();
+      final base = baseList.reduce((a, b) => a + b) / baseList.length;
+      final change = base == 0 ? 0.0 : (_total - base) / base;
+      final pct = (change * 100).round();
+      if (change <= -0.2) {
+        _trendLabel = 'Decreasing';
+        _trendDetail = '$pct% vs your baseline of ${base.toStringAsFixed(1)}. A sustained drop in body or facial hair can accompany low testosterone, so consider sharing this with a clinician.';
+      } else if (change >= 0.2) {
+        _trendLabel = 'Increasing';
+        _trendDetail = '+$pct% vs your baseline of ${base.toStringAsFixed(1)}.';
+      } else {
+        _trendLabel = 'Stable';
+        _trendDetail = 'Within 20% of your baseline of ${base.toStringAsFixed(1)}.';
+      }
+    }
+    history.add({'date': ApiService.todayIso, 'total': _total});
+    await prefs.setString('male_hair_pattern_history', jsonEncode(history));
   }
 
   void _openZoneSheet(int index) {
@@ -1111,6 +1337,10 @@ class _MfgScreenState extends State<MfgScreen> {
       if (!mounted) return;
 
       if (ok) {
+        if (_isMale) {
+          await _computeMaleTrend();
+          if (mounted) setState(() {});
+        }
         setState(() { _submitted = true; _showResults = true; _loadingRisks = true; });
 
         DiseaseRiskCalculator.fetchCategorizedMoodPredictions().then((risks) {
@@ -1164,12 +1394,12 @@ class _MfgScreenState extends State<MfgScreen> {
             onPressed: () => Navigator.pop(context),
           ),
           titleSpacing: 0,
-          title: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Hirsutism Score',
-                style: TextStyle(color: AppColors.textDark, fontSize: 17,
+          title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(_isMale ? 'Androgenic Hair Pattern' : 'Hirsutism Score',
+                style: const TextStyle(color: AppColors.textDark, fontSize: 17,
                     fontWeight: FontWeight.w700)),
-            Text('Modified Ferriman-Gallwey (mFG) Assessment',
-                style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
+            Text(_isMale ? 'Androgenic Hair Pattern (mFG-style)' : 'Modified Ferriman-Gallwey (mFG) Assessment',
+                style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
           ]),
         ),
         body: _showResults ? _buildResults() : _buildAssessment(),
@@ -1187,13 +1417,17 @@ class _MfgScreenState extends State<MfgScreen> {
                     color: AppColors.primary.withOpacity(0.07),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: AppColors.primary.withOpacity(0.15))),
-                child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Icon(Icons.info_outline, size: 16, color: AppColors.primary),
-                  SizedBox(width: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Icon(Icons.info_outline, size: 16, color: AppColors.primary),
+                  const SizedBox(width: 8),
                   Expanded(child: Text(
-                    'Rate each body zone from 0 (no terminal hair) to 4 '
-                    '(dense/dark coverage). A total score \u2265 8 suggests clinical hirsutism. '
-                    'Submittable once per week.',
+                    _isMale
+                        ? 'Rate each body zone from 0 (no terminal hair) to 4 (dense/dark coverage). '
+                          'For males, this tracks androgenic hair pattern over time vs your own baseline (no fixed hirsutism cutoff). '
+                          'Submittable once per week.'
+                        : 'Rate each body zone from 0 (no terminal hair) to 4 '
+                          '(dense/dark coverage). A total score \u2265 8 suggests clinical hirsutism. '
+                          'Submittable once per week.',
                     style: AppTextStyles.cardSubtitle)),
                 ]),
               ),
@@ -1292,11 +1526,14 @@ class _MfgScreenState extends State<MfgScreen> {
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: AppColors.cardBorder)),
                 child: Column(children: [
+                  Text(_isMale ? 'Androgenic Hair Pattern' : 'mFG Score',
+                      style: const TextStyle(fontSize: 13, color: AppColors.textMedium, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
                   Text('$_total',
                       style: const TextStyle(fontSize: 56, fontWeight: FontWeight.w800,
                           color: AppColors.textDark, height: 1.0)),
                   const SizedBox(height: 4),
-                  const Text('out of 36', style: AppTextStyles.cardSubtitle),
+                  Text(_isMale ? 'Total' : 'out of 36', style: AppTextStyles.cardSubtitle),
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1307,6 +1544,11 @@ class _MfgScreenState extends State<MfgScreen> {
                         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
                             color: _interpretationColor)),
                   ),
+                  if (_isMale && _trendDetail.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(_trendDetail, textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 13, color: AppColors.textMedium, height: 1.5)),
+                  ],
                   const SizedBox(height: 20),
                   ..._zones.asMap().entries.map((e) => Padding(
                         padding: const EdgeInsets.only(bottom: 10),
@@ -1353,7 +1595,7 @@ class _MfgScreenState extends State<MfgScreen> {
                     Row(children: [
                       const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                       const SizedBox(width: 8),
-                      const Text('Disease Risk Predictions',
+                      const Text('Health Conditions Risk Status',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                               color: AppColors.textDark)),
                       const Spacer(),
@@ -1808,7 +2050,7 @@ class _Phq4ScreenState extends State<Phq4Screen> {
                     Row(children: [
                       const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                       const SizedBox(width: 8),
-                      const Text('Disease Risk Predictions',
+                      const Text('Health Conditions Risk Status',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                               color: AppColors.textDark)),
                       const Spacer(),
@@ -2069,6 +2311,7 @@ class _AffectGridScreenState extends State<AffectGridScreen> {
 
       if (ApiService.isSuccess(result)) {
         await _persistLastCompletedAt('mood');
+        await _persistMoodCheckToday(_valence, _arousal);
         if (mounted) Navigator.pop(context, true);
 
         DiseaseRiskCalculator.fetchCategorizedMoodPredictions().then((risks) {
@@ -2240,7 +2483,7 @@ class _AffectGridScreenState extends State<AffectGridScreen> {
                 Row(children: [
                   const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                   const SizedBox(width: 8),
-                  const Text('Disease Risk Predictions',
+                  const Text('Health Conditions Risk Status',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                           color: AppColors.textDark)),
                   const Spacer(),
@@ -2533,7 +2776,7 @@ class _CognitiveLoadScreenState extends State<CognitiveLoadScreen> {
               Row(children: [
                 const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                 const SizedBox(width: 8),
-                const Text('Disease Risk Predictions',
+                const Text('Health Conditions Risk Status',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                         color: AppColors.textDark)),
                 const Spacer(),
@@ -2839,7 +3082,7 @@ class _SleepSatisfactionScreenState extends State<SleepSatisfactionScreen> {
               Row(children: [
                 const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                 const SizedBox(width: 8),
-                const Text('Disease Risk Predictions',
+                const Text('Health Conditions Risk Status',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                         color: AppColors.textDark)),
                 const Spacer(),

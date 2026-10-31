@@ -107,7 +107,7 @@ class DiseaseRiskCalculator {
     return 'Extreme';
   }
 
-  /// Fetches mood-based disease risk predictions.
+  /// Fetches mood-based health conditions risk status.
   /// Calls POST /mood/predict/mental-health and parses results.
   static Future<List<DiseaseRisk>>
       fetchMoodPredictions() async {
@@ -177,10 +177,21 @@ class DiseaseRiskCalculator {
   /// documents. It returns `predictions` as a LIST of per-group objects
   /// (group: "metabolic" / "mental-health" / "cardio-neuro" / "reproductive"),
   /// each with flat camelCase keys like `anxietyRiskScore`,
-  /// `t2dRiskScore`, `t2dSeverity`, etc. — only the diseases belonging to
+  /// `t2dRiskScore`, `t2dSeverity`, etc. — only the health conditions belonging to
   /// that group are non-null on each entry. We merge across every group
   /// entry into one flat disease->score map. The old nested-Map shape is
   /// still supported as a fallback in case the backend changes back.
+  ///
+  /// DYSMENORRHEA FIX: Dysmenorrhea is NOT one of the mood model's own 9
+  /// health conditions (the model covers Anxiety, Depression, PMDD, ChronicStress,
+  /// CVD, T2D, Infertility, Stroke, MetSyn — see API doc §6.6). Because of
+  /// that, `mergeGroup()` below can never find a `dysmenorrheaRiskScore`
+  /// key and Dysmenorrhea was silently missing from the Reproductive
+  /// Health category on every screen that uses this method (including the
+  /// Weekly Tools results screen). We now pull it in from the
+  /// symptom-intensity model (GET /predictions/latest/) instead — the same
+  /// source the dashboard's own Mood panel already merges in for its
+  /// local-only fix — so every screen gets it consistently from one place.
   static Future<CategorizedMoodRisks> fetchCategorizedMoodPredictions() async {
     final result = await ApiService.getMoodPredictions();
     debugPrint('>>> fetchCategorizedMoodPredictions raw: $result');
@@ -236,6 +247,32 @@ class DiseaseRiskCalculator {
           ?? (data['days_logged'] as num?)?.toInt() ?? 0;
     }
 
+    // Dysmenorrhea is not part of the mood model — pull it in from
+    // symptom-intensity (GET /predictions/latest/) if it wasn't already
+    // present via the legacy fallback shape above.
+    if (!flat.containsKey('dysmenorrhea')) {
+      try {
+        final symptomResult = await ApiService.getLatestPrediction();
+        if (ApiService.isSuccess(symptomResult)) {
+          final symptomData =
+              (symptomResult['data'] as Map<String, dynamic>?) ?? {};
+          final dys = symptomData['dysmenorrhea'];
+          if (dys is Map) {
+            flat['dysmenorrhea'] = {
+              'risk_score': dys['score'],
+              'risk_prob': dys['risk_prob'],
+              'risk_flag': dys['flag'],
+              'severity': dys['severity'],
+            };
+          }
+        }
+      } catch (e) {
+        debugPrint('>>> fetchCategorizedMoodPredictions dysmenorrhea fetch error: $e');
+        // Non-fatal — Dysmenorrhea simply won't appear in Reproductive
+        // Health if the symptom-intensity call fails.
+      }
+    }
+
     DiseaseRisk? build(String key) {
       final raw = flat[key];
       if (raw == null) return null;
@@ -268,7 +305,7 @@ class DiseaseRiskCalculator {
     );
   }
 
-  /// Fetches menstrual-based disease risk predictions.
+  /// Fetches menstrual-based health conditions risk status.
   /// Calls POST /menstrual/predict and parses results.
   static Future<List<DiseaseRisk>>
       fetchMenstrualPredictions() async {
@@ -836,7 +873,9 @@ class CategorizedRiskTable extends StatelessWidget {
                       fontSize: 13,
                       fontWeight:
                           risk.flag ? FontWeight.w800 : FontWeight.w600,
-                      color: risk.flag ? color : AppColors.textDark)),
+                      color: risk.flag ? color : AppColors.textDark),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1),
             ),
           ]),
         ),
@@ -877,7 +916,9 @@ class CategorizedRiskTable extends StatelessWidget {
                   style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: color)),
+                      color: color),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1),
             ),
           ),
         ),

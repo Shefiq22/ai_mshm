@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 
 class ApiService {
@@ -24,7 +25,32 @@ class ApiService {
     await _storage.write(key: _kRefresh, value: refresh);
   }
 
-  static Future<void> clearTokens() async => _storage.deleteAll();
+  static Future<void> clearTokens() async {
+    await _storage.deleteAll();
+    await _clearAccountScopedPrefs();
+  }
+
+  /// Removes per-account completion state that the tools screens and dashboard
+  /// cache locally in SharedPreferences (written by weekly_tools.dart). These
+  /// keys are NOT user-scoped, so without clearing them here, logging into a
+  /// different account on the same device would show the previous account's
+  /// "done" flags. The server remains the source of truth — on the next login
+  /// the tools/dashboard re-fetch and re-persist the current account's real
+  /// state.
+  static Future<void> _clearAccountScopedPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in const [
+      'tool_done_mfg',
+      'tool_done_phq4',
+      'tool_done_sleep',
+      'last_completed_at_mood',
+      'last_completed_at_focus',
+      'mood_check_today',
+      'male_hair_pattern_history',
+    ]) {
+      await prefs.remove(key);
+    }
+  }
 
   static Future<bool> get isLoggedIn async => (await getAccessToken()) != null;
 
@@ -75,9 +101,40 @@ class ApiService {
     }
   }
 
+  // ── retry wrapper ─────────────────────────────────────────────────────────
+  //
+  // The backend runs on Render's free tier, which spins the service down
+  // after ~15 minutes of inactivity. Cold starts take 30-60+ seconds, and
+  // requests that land mid-restart intermittently fail with TLS handshake
+  // errors (BAD_DECRYPT, TLSV1_ALERT_UNRECOGNIZED_NAME) rather than a clean
+  // HTTP error — these show up as thrown exceptions, not bad status codes.
+  // This wrapper retries those specific transient failures with a short
+  // backoff instead of letting a single bad handshake silently kill a whole
+  // dashboard refresh.
+  static Future<http.Response> _withRetry(
+    Future<http.Response> Function() request, {
+    int maxAttempts = 3,
+  }) async {
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await request();
+      } catch (e) {
+        final isTransient = e is http.ClientException ||
+            e.toString().contains('HandshakeException') ||
+            e.toString().contains('SocketException') ||
+            e.toString().contains('TimeoutException') ||
+            e.toString().contains('Connection closed');
+        if (!isTransient || attempt == maxAttempts) rethrow;
+        debugPrint('>>> retrying request (attempt $attempt failed: $e)');
+        await Future.delayed(Duration(milliseconds: 800 * attempt));
+      }
+    }
+    throw Exception('unreachable');
+  }
+
   // ── authed HTTP wrappers ──────────────────────────────────────────────────
 
-  static Future<http.Response> _authedGet(String path) async {
+  static Future<http.Response> _authedGet(String path) => _withRetry(() async {
     var h = await _authHeaders();
     var r = await http.get(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
     if (r.statusCode == 401) {
@@ -87,10 +144,10 @@ class ApiService {
       } else { await clearTokens(); }
     }
     return r;
-  }
+  });
 
   static Future<http.Response> _authedPost(
-      String path, Map<String, dynamic> body) async {
+      String path, Map<String, dynamic> body) => _withRetry(() async {
     var h = await _authHeaders();
     var r = await http
         .post(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
@@ -104,10 +161,10 @@ class ApiService {
       } else { await clearTokens(); }
     }
     return r;
-  }
+  });
 
   static Future<http.Response> _authedPatch(
-      String path, Map<String, dynamic> body) async {
+      String path, Map<String, dynamic> body) => _withRetry(() async {
     var h = await _authHeaders();
     var r = await http
         .patch(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
@@ -121,9 +178,9 @@ class ApiService {
       } else { await clearTokens(); }
     }
     return r;
-  }
+  });
 
-  static Future<http.Response> _authedDelete(String path) async {
+  static Future<http.Response> _authedDelete(String path) => _withRetry(() async {
     var h = await _authHeaders();
     var r = await http.delete(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
     if (r.statusCode == 401) {
@@ -133,7 +190,7 @@ class ApiService {
       } else { await clearTokens(); }
     }
     return r;
-  }
+  });
 
   // ── AUTH ──────────────────────────────────────────────────────────────────
 
@@ -161,11 +218,19 @@ class ApiService {
     required String email,
     required String password,
   }) async {
-    // Detect if input is email or patient ID (contains @ = email)
-    final isEmail = email.contains('@');
-    final body = isEmail
-        ? {'email': email, 'password': password}
-        : {'patient_id': email, 'password': password};
+    // CORRECTED FIX: the documented request schema for POST /auth/login/
+    // shows only ONE field — `email` — even though the doc text says it
+    // "accepts email or unique_id". There is no separate `unique_id` (or
+    // `patient_id`) request key documented anywhere in the API reference.
+    // That means the backend reads a single field and accepts either an
+    // email address or a patient ID (e.g. "MDC/2026/000001") as its value.
+    //
+    // The previous attempt sent patient IDs under a `unique_id` key, which
+    // the backend likely never reads either — same class of bug as the
+    // original `patient_id` key. Always sending under `email` matches the
+    // documented single-field schema and mirrors what the web app's single
+    // login input almost certainly does.
+    final body = {'email': email, 'password': password};
     final r = await http.post(
       Uri.parse('$_base/auth/login/'),
       headers: _json,
@@ -301,8 +366,17 @@ class ApiService {
   // ── CHECK-IN ──────────────────────────────────────────────────────────────
 
   /// GET /checkin/today/
-  static Future<Map<String, dynamic>> getTodayStatus() async =>
-      _decode(await _authedGet('/checkin/today/'));
+  //
+  // FIX: this was the one endpoint in the whole file with no debugPrint,
+  // which made it impossible to tell from logcat whether the call driving
+  // the dashboard's completeness/streak/status display was succeeding,
+  // failing, or returning stale data. Logging it the same way every other
+  // endpoint is logged closes that blind spot.
+  static Future<Map<String, dynamic>> getTodayStatus() async {
+    final r = await _authedGet('/checkin/today/');
+    debugPrint('>>> getTodayStatus: ${r.statusCode}');
+    return _decode(r);
+  }
 
   /// GET /checkin/mfg/
   static Future<Map<String, dynamic>> getMfg() async =>
@@ -458,11 +532,24 @@ class ApiService {
 
       if (ApiService.isSuccess(predictRes)) {
         final pData = (predictRes['data'] as Map<String, dynamic>?) ?? {};
+        debugPrint('>>> predictRppgV8 data keys: ${pData.keys}');
+        // CONFIRMED against a real backend response: POST /rppg-v8/predict
+        // returns { regression, mood_check, feature_vector, nSessions } —
+        // there is NO "risk" key, despite the (apparently aspirational)
+        // API spec doc describing one. The web dashboard's "rPPG / HRV
+        // Passive Sensing" card — all 10 metrics (Mood Check, Focus &
+        // Memory, Sleep Quality, Mental Wellness, Infertility, Heart
+        // Failure, Chronic Stress, Type 2 Diabetes, Metabolic Syndrome,
+        // Cardiovascular Disease) — is built entirely from
+        // regression[key].ensemble, already on a 0-100 scale. Verified
+        // value-for-value against the web screenshots.
         regression = pData['regression'] as Map<String, dynamic>?;
         moodCheck = pData['mood_check'] as Map<String, dynamic>?;
         latestSessionMetrics = pData['latest_session'] as Map<String, dynamic>?
             ?? pData['session'] as Map<String, dynamic>?;
         nSessions = pData['nSessions'] as int? ?? 0;
+      } else {
+        debugPrint('>>> predictRppgV8 FAILED: $predictRes');
       }
 
       return {
@@ -733,6 +820,13 @@ class ApiService {
   static Future<Map<String, dynamic>> getPredictionHistory() async =>
       _decode(await _authedGet('/predictions/history/'));
 
+  /// GET /predictions/comprehensive/history/
+  static Future<Map<String, dynamic>> getComprehensiveHistory() async {
+    final r = await _authedGet('/predictions/comprehensive/history/');
+    debugPrint('>>> getComprehensiveHistory: ${r.statusCode}');
+    return _decode(r);
+  }
+
   /// GET /predictions/<id>/
   static Future<Map<String, dynamic>> getPrediction(String id) async =>
       _decode(await _authedGet('/predictions/$id/'));
@@ -925,11 +1019,21 @@ class ApiService {
         '${now.day.toString().padLeft(2, '0')}';
   }
 
+  // SEVERITY BUCKETS — FIXED
+  // Previously: <=0.19 Minimal, <=0.39 Mild, ... This put an exact 0.20
+  // risk score (which the UI rounds and displays as "20%") one bucket too
+  // high, labelling it "Mild" — while the web dashboard, whose display
+  // rounds the same underlying score to "20%", labels it "Minimal". The
+  // web's buckets are inclusive on round-number boundaries (0-20 Minimal,
+  // 21-40 Mild, 41-60 Moderate, 61-80 Severe, 81-100 Extreme), so the
+  // thresholds below are bumped by 0.01 to match — this is what fixes the
+  // "Cardiovascular Disease shows Mild at 20% on mobile but Minimal on
+  // web" mismatch.
   static String getSeverityLevel(double riskScore) {
-    if (riskScore <= 0.19) return 'Minimal';
-    if (riskScore <= 0.39) return 'Mild';
-    if (riskScore <= 0.59) return 'Moderate';
-    if (riskScore <= 0.79) return 'Severe';
+    if (riskScore <= 0.20) return 'Minimal';
+    if (riskScore <= 0.40) return 'Mild';
+    if (riskScore <= 0.60) return 'Moderate';
+    if (riskScore <= 0.80) return 'Severe';
     return 'Extreme';
   }
 
@@ -942,6 +1046,18 @@ class ApiService {
       case 'Extreme': return AppColors.riskCritical;
       default:        return Colors.grey;
     }
+  }
+
+  static DateTime? parseApiDateOnly(String? raw) {
+    if (raw == null || raw.length < 10) return null;
+    final datePart = raw.substring(0, 10);
+    final parts = datePart.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
   }
 
   // ── RMSSD INTERPRETATION ─────────────────────────────────────────────────

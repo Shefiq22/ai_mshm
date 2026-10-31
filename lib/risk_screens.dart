@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
@@ -22,9 +23,11 @@ class _RiskScoreState extends State<RiskScoreScreen>
   String? _error;
   double _riskScore = 0.0;
   String _riskTier = 'Pending';
+  int _dataCompletenessPct = 0;
   String? _userSex;
-  List<_Factor> _factors = [];
-  List<_Explanation> _explanations = [];
+  Map<String, double> _perDiseaseScores = {};
+  Map<String, dynamic>? _passiveSensing;
+  List<FeatureDriver> _drivers = [];
 
   @override
   void initState() {
@@ -39,53 +42,89 @@ class _RiskScoreState extends State<RiskScoreScreen>
   }
 
   Future<void> _loadData() async {
-    setState(() => _loading = true);
+    setState(() { _loading = true; _error = null; });
     try {
-      final result = await ApiService.getPcosRiskScore();
+      final results = await Future.wait([
+        ApiService.getComprehensivePrediction(),
+        ApiService.getPcosRiskScore(),
+        ApiService.getPassiveSensingSummary(),
+      ]);
       if (!mounted) return;
-      if (ApiService.isSuccess(result)) {
-        final data = (result['data'] as Map<String, dynamic>?) ?? result;
-        _riskScore = (data['risk_score'] as num?)?.toDouble() ?? 0.0;
-        _riskTier = (data['risk_tier'] as String?) ?? 'Pending';
 
-        final shap = (data['shap_values'] as Map<String, dynamic>?) ??
-            (data['feature_contributions'] as Map<String, dynamic>?) ??
-            {};
-        final features = (data['features'] as Map<String, dynamic>?) ?? {};
-        final expls = (data['explanations'] as Map<String, dynamic>?) ??
-            (data['descriptions'] as Map<String, dynamic>?) ??
-            {};
-        final rawFactors = (data['factors'] as List?) ??
-            (data['contributing_factors'] as List?);
+      final comp    = results[0];
+      final pcos    = results[1];
+      final passive = results[2];
 
-        if (rawFactors != null) {
-          _factors = rawFactors.map((f) {
-            final name = (f is Map ? (f['name'] as String?) ?? '' : f.toString());
-            final featureVal = features[name] ?? shap[name];
-            final val = (f is Map ? (f['value'] as num?)?.toDouble() : featureVal as num?)?.toDouble() ?? 0.0;
-            final pos = val >= 0;
-            return _Factor(name, val.abs(), pos);
-          }).toList();
-        } else {
-          _factors = shap.entries
-              .map((e) => _Factor(e.key, (e.value as num).toDouble().abs(), (e.value as num).toDouble() >= 0))
-              .toList()
-            ..sort((a, b) => b.value.compareTo(a.value));
-        }
-
-        _explanations = _factors.map((f) {
-          final body = (expls[f.name] as String?) ?? _defaultExplanation(f.name);
-          return _Explanation(f.name, body);
-        }).toList();
-
-        if (_riskScore > 0) _gauge.forward();
-      } else {
-        _error = 'Unable to load risk score. Complete check-ins to generate your assessment.';
+      if (ApiService.isSuccess(passive)) {
+        _passiveSensing = (passive['data'] as Map<String, dynamic>?) ?? {};
       }
+
+      if (ApiService.isSuccess(comp)) {
+        final data = (comp['data'] as Map<String, dynamic>?) ?? {};
+        double finalScore = (data['final_risk_score'] as num?)?.toDouble() ?? 0.0;
+        final pcosSpecific = (data['pcos_specific_score'] as num?)?.toDouble() ?? 0.0;
+        if (finalScore == 0.0 && pcosSpecific > 0.0) finalScore = pcosSpecific;
+        _riskScore = finalScore;
+        _riskTier = (data['risk_tier'] as String?) ?? 'Pending';
+        _dataCompletenessPct = (data['data_completeness_pct'] as num?)?.toInt() ?? 0;
+
+        final perDisease = (data['per_disease_scores'] as Map<String, dynamic>?) ?? {};
+        _perDiseaseScores = perDisease.map((k, v) {
+          if (v is num) return MapEntry(k, v.toDouble());
+          if (v is Map) {
+            final s = (v['unified_score'] as num?)?.toDouble()
+                   ?? (v['score'] as num?)?.toDouble() ?? 0.0;
+            return MapEntry(k, s);
+          }
+          return MapEntry(k, 0.0);
+        });
+        _drivers = _parseDrivers(data['shap_drivers']);
+      } else if (ApiService.isSuccess(pcos)) {
+        final pData = (pcos['data'] as Map<String, dynamic>?) ?? pcos;
+        _riskScore = (pData['risk_score'] as num?)?.toDouble() ?? 0.0;
+        _riskTier = (pData['risk_tier'] as String?) ?? 'Pending';
+        _dataCompletenessPct = (pData['data_completeness_pct'] as num?)?.toInt() ?? 0;
+        _drivers = _driversFromPcos(pData);
+      } else {
+        _error = 'Score not yet available. Complete check-ins to generate your risk score.';
+      }
+      if (_riskScore > 0) _gauge.forward(from: 0);
     } catch (_) {
       if (mounted) _error = 'Could not load risk data. Pull to refresh.';
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  List<FeatureDriver> _parseDrivers(dynamic raw) {
+    if (raw is! List || raw.isEmpty) return [];
+    final list = raw
+        .whereType<Map>()
+        .map((e) => FeatureDriver.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    list.sort((a, b) => b.shapValue.abs().compareTo(a.shapValue.abs()));
+    return list;
+  }
+
+  List<FeatureDriver> _driversFromPcos(Map<String, dynamic> data) {
+    final shap = (data['shap_values'] as Map<String, dynamic>?)
+        ?? (data['feature_contributions'] as Map<String, dynamic>?)
+        ?? {};
+    final list = shap.entries.map((e) {
+      final v = (e.value is num) ? (e.value as num).toDouble() : 0.0;
+      return FeatureDriver(
+        featureKey: e.key,
+        displayName: e.key,
+        value: 0.0,
+        unit: '',
+        shapValue: v,
+        direction: v >= 0 ? 'increases_risk' : 'decreases_risk',
+        barPct: null,
+        explanation: _defaultExplanation(e.key),
+        vsLastWeek: null,
+      );
+    }).toList();
+    list.sort((a, b) => b.shapValue.abs().compareTo(a.shapValue.abs()));
+    return list;
   }
 
   String _defaultExplanation(String name) {
@@ -100,19 +139,6 @@ class _RiskScoreState extends State<RiskScoreScreen>
       'TotalMensesScore': 'Heavy or irregular bleeding pattern contributes to risk score',
     };
     return defaults[name] ?? 'This factor contributes to your overall risk score.';
-  }
-
-  String _mlSubLabel(String name) {
-    const map = {
-      'CycleWithPeakorNot': 'anovulatory_rate',
-      'LengthofCycle': 'mean_cycle_len · CLV',
-      'LengthofLutealPhase': 'mean_luteal · luteal_std',
-      'TotalMensesScore': 'mean_menses_score',
-      'UnusualBleeding': 'unusual_bleed_rate',
-      'LengthofMenses': 'mean_menses_len',
-      'TotalDaysofFertility': 'mean_fertility_days',
-    };
-    return map[name] ?? '';
   }
 
   Color _tierColor(String tier) {
@@ -155,298 +181,576 @@ class _RiskScoreState extends State<RiskScoreScreen>
           : RefreshIndicator(
               onRefresh: _loadData,
               child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        child: Column(children: [
-          if (_error != null)
-            Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                  color: AppColors.warningAmber.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
-              child: Row(children: [
-                const Icon(Icons.info_outline, size: 16, color: AppColors.warningAmber),
-                const SizedBox(width: 8),
-                Expanded(child: Text(_error!, style: AppTextStyles.smallText)),
-              ]),
-            ),
-          Container(
-            color: AppColors.surfaceWhite,
-            padding: const EdgeInsets.fromLTRB(16, 24, 16, 20),
-            child: AnimatedBuilder(
-                animation: _gauge,
-                builder: (_, __) {
-                  final displayScore = _riskScore.clamp(0.0, 1.0);
-                  final v = displayScore *
-                      CurvedAnimation(
-                              parent: _gauge, curve: Curves.easeOutCubic)
-                          .value;
-                  final tc = _tierColor(_riskTier);
-                  return Column(children: [
-                    SizedBox(
-                        width: 220,
-                        height: 120,
-                        child: CustomPaint(
-                            painter:
-                                _MultiColorGaugePainter(value: v))),
-                    const SizedBox(height: 12),
-                    Text(v.toStringAsFixed(2),
-                        style: const TextStyle(
-                            fontSize: 40,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textDark)),
-                    const SizedBox(height: 8),
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: Column(children: [
+                  if (_error != null)
                     Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 4),
-                        decoration: BoxDecoration(
-                            color: tc.withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(20)),
-                        child:
-                            Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.shield_outlined,
-                              size: 13, color: tc),
-                          const SizedBox(width: 4),
-                          Text('Risk Tier: $_riskTier',
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: tc)),
-                        ])),
-                    const SizedBox(height: 6),
-                    const Text('Consult healthcare provider',
-                        style: AppTextStyles.smallText),
-                  ]);
-                }),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: Column(children: [
-              Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                Text('CONTRIBUTING FACTORS',
-                    style: AppTextStyles.smallText.copyWith(
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                        color: AppColors.textMedium)),
-                GestureDetector(
-                    onTap: () => Navigator.pushNamed(
-                        context, AppRoutes.shapDetail),
-                    child: Row(children: [
-                      Text('Details',
-                          style: AppTextStyles.linkText
-                              .copyWith(fontSize: 13)),
-                      const Icon(Icons.chevron_right,
-                          size: 16, color: AppColors.primary),
-                    ])),
-              ]),
-              const SizedBox(height: 12),
-              Container(
-                decoration: BoxDecoration(
-                    color: AppColors.surfaceWhite,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.cardBorder)),
-                child: Column(
-                    children: _factors
-                        .map((f) => Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 12),
-                              child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(f.name,
-                                                    style: AppTextStyles
-                                                        .cardTitle
-                                                        .copyWith(
-                                                            fontSize: 14)),
-                                                if (_mlSubLabel(f.name)
-                                                    .isNotEmpty)
-                                                  Text(
-                                                      _mlSubLabel(f.name),
-                                                      style: const TextStyle(
-                                                          fontSize: 10,
-                                                          color: AppColors
-                                                              .textLight)),
-                                              ],
-                                            ),
-                                          ),
-                                          Text(
-                                              '${f.positive ? '+' : ''}${f.value.toStringAsFixed(2)}',
-                                              style: TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight:
-                                                      FontWeight.w700,
-                                                  color: f.positive
-                                                      ? AppColors.riskHigh
-                                                      : AppColors
-                                                          .riskLow)),
-                                        ]),
-                                    const SizedBox(height: 6),
-                                    ClipRRect(
-                                      borderRadius:
-                                          BorderRadius.circular(4),
-                                      child: LinearProgressIndicator(
-                                          value: f.value.abs() / 0.15,
-                                          minHeight: 6,
-                                          backgroundColor:
-                                              const Color(0xFFEEEEEE),
-                                          valueColor:
-                                              AlwaysStoppedAnimation<
-                                                  Color>(
-                                                  f.positive
-                                                      ? AppColors.riskHigh
-                                                      : AppColors
-                                                          .riskLow)),
-                                    ),
-                                  ]),
-                            ))
-                        .toList()),
-              ),
-              const SizedBox(height: 20),
-              Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('WHAT THIS MEANS',
-                      style: AppTextStyles.smallText.copyWith(
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.8,
-                          color: AppColors.textMedium))),
-              const SizedBox(height: 10),
-              Container(
-                decoration: BoxDecoration(
-                    color: AppColors.surfaceWhite,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.cardBorder)),
-                child: Column(
-                    children: _explanations.asMap().entries
-                        .map((e) => Column(children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 14),
-                                child: Row(children: [
-                                  Container(
-                                      width: 28,
-                                      height: 28,
-                                      decoration: BoxDecoration(
-                                          color: AppColors.riskHigh
-                                              .withOpacity(0.1),
-                                          shape: BoxShape.circle),
-                                      child: Center(
-                                          child: Text('${e.key + 1}',
-                                              style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight:
-                                                      FontWeight.w700,
-                                                  color:
-                                                      AppColors.riskHigh)))),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                      child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                        Text(e.value.name,
-                                            style: AppTextStyles.cardTitle
-                                                .copyWith(fontSize: 14)),
-                                        const SizedBox(height: 2),
-                                        Text(e.value.body,
-                                            style:
-                                                AppTextStyles.cardSubtitle),
-                                      ])),
-                                ]),
-                              ),
-                              if (e.key < _explanations.length - 1)
-                                const Divider(
-                                    height: 1,
-                                    indent: 14,
-                                    endIndent: 14),
-                            ]))
-                        .toList()),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                      color: const Color(0xFFF5F5F5),
-                      borderRadius: BorderRadius.circular(10)),
-                  child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                      margin: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                          color: AppColors.warningAmber.withOpacity(0.08),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: AppColors.warningAmber.withOpacity(0.3))),
+                      child: Row(children: [
                         const Icon(Icons.info_outline,
-                            size: 14, color: AppColors.textMedium),
+                            size: 16, color: AppColors.warningAmber),
                         const SizedBox(width: 8),
                         Expanded(
-                            child: Text(
-                                'This is your ${_userSex == 'male' ? 'MAMH' : 'PMOS'} Risk Score that shows the overall health conditions. Always consult your healthcare provider for treatment decisions.',
-                                style: AppTextStyles.smallText)),
-                      ])),
-              const SizedBox(height: 20),
-              Row(children: [
-                Expanded(
-                    child: OutlinedButton(
-                        onPressed: () => Navigator.pushNamed(
-                            context, AppRoutes.riskTrend),
-                        style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 14),
-                            side: const BorderSide(
-                                color: AppColors.primary),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12))),
-                        child: const Text('View Trend',
-                            style: AppTextStyles.linkText))),
-                const SizedBox(width: 10),
-                Expanded(
-                    child: ElevatedButton(
-                        onPressed: () => Navigator.pushNamed(
-                            context, AppRoutes.shapDetail),
-                        style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 14),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12))),
-                        child: const Text('Full Breakdown',
-                            style: AppTextStyles.buttonText))),
-              ]),
-              const SizedBox(height: 10),
-              SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                      onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) =>
-                                  const ClinicalReferralScreen())),
-                      style: OutlinedButton.styleFrom(
-                          padding:
-                              const EdgeInsets.symmetric(vertical: 14),
-                          side: const BorderSide(
-                              color: AppColors.warningAmber),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12))),
-                      child: Text(
-                          'View Clinical Referral Recommendation',
-                          style: AppTextStyles.linkText.copyWith(
-                              color: AppColors.warningAmber)))),
-              const SizedBox(height: 24),
-            ]),
+                            child:
+                                Text(_error!, style: AppTextStyles.smallText)),
+                      ]),
+                    ),
+                  _buildDataSourcesCard(),
+                  const SizedBox(height: 16),
+                  _buildGaugeCard(),
+                  const SizedBox(height: 16),
+                  _buildDownstreamDiseasesCard(),
+                  const SizedBox(height: 16),
+                  _buildScoreCalculationCard(),
+                  const SizedBox(height: 20),
+                ]),
+              ),
+            ),
+    );
+  }
+
+  // ── Data Sources ──────────────────────────────────────────────────────────
+  static const List<(String, String)> _dataSources = [
+    ('📝', 'Symptom Check-ins'),
+    ('🩸', 'Menstrual Tracking'),
+    ('❤️', 'rPPG / HRV'),
+    ('📷', 'rPPG V8'),
+    ('😊', 'Mood Tracking'),
+  ];
+
+  Widget _buildDataSourcesCard() {
+    final complete = _dataCompletenessPct >= 100;
+    final statusColor = complete ? AppColors.riskLow : AppColors.warningAmber;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.storage_outlined,
+              color: AppColors.primary, size: 20),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('Data Sources',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800,
+                    color: AppColors.textDark)),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+                color: statusColor.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(20)),
+            child: Text(
+                complete
+                    ? '100% complete'
+                    : '$_dataCompletenessPct% complete',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor)),
           ),
         ]),
-      ),
-    ),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: (_dataCompletenessPct / 100).clamp(0.0, 1.0),
+            minHeight: 6,
+            backgroundColor: const Color(0xFFEEEEEE),
+            valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final s in _dataSources) ...[
+          Row(children: [
+            Text(s.$1, style: const TextStyle(fontSize: 16)),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text(s.$2,
+                    style: AppTextStyles.cardTitle.copyWith(fontSize: 13.5))),
+            if (complete)
+              const Icon(Icons.check_circle, size: 15, color: AppColors.riskLow)
+            else
+              const Icon(Icons.circle_outlined,
+                  size: 15, color: AppColors.textLight),
+          ]),
+          const SizedBox(height: 8),
+        ],
+      ]),
+    );
+  }
+
+  // ── Risk gauge ────────────────────────────────────────────────────────────
+  Widget _buildGaugeCard() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 20),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: AnimatedBuilder(
+          animation: _gauge,
+          builder: (_, __) {
+            final displayScore = _riskScore.clamp(0.0, 1.0);
+            final v = displayScore *
+                CurvedAnimation(
+                        parent: _gauge, curve: Curves.easeOutCubic)
+                    .value;
+            final tc = _tierColor(_riskTier);
+            return Column(children: [
+              SizedBox(
+                  width: 220,
+                  height: 120,
+                  child: CustomPaint(
+                      painter: _MultiColorGaugePainter(value: v))),
+              const SizedBox(height: 12),
+              Text('${v.toStringAsFixed(2)} / 1.00',
+                  style: const TextStyle(
+                      fontSize: 36,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textDark)),
+              const SizedBox(height: 8),
+              Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 4),
+                  decoration: BoxDecoration(
+                      color: tc.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(20)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.shield_outlined, size: 13, color: tc),
+                    const SizedBox(width: 4),
+                    Text(_tierLabel,
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: tc)),
+                  ])),
+              const SizedBox(height: 6),
+              const Text('Consult healthcare provider',
+                  style: AppTextStyles.smallText),
+            ]);
+          }),
+    );
+  }
+
+  String get _tierLabel {
+    final t = _riskTier.toLowerCase();
+    if (t == 'pending') return 'Pending';
+    return '${t[0].toUpperCase()}${t.substring(1)} Risk';
+  }
+
+  // ── Downstream health conditions ───────────────────────────────────────────────────
+  static const List<String> _wellnessOrder = [
+    'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
+  ];
+
+  static const Set<String> _wellnessDomains = {
+    'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
+  };
+
+  static const Map<String, String> _diseaseDisplayNames = {
+    'ChronicStress': 'Chronic Stress',
+    'PMDD': 'PMDD',
+    'T2D': 'Type 2 Diabetes',
+    'Metabolic': 'Metabolic Syndrome',
+    'CVD': 'Cardiovascular Disease',
+    'Stroke': 'Stroke',
+    'HeartFailure': 'Heart Failure',
+    'Infertility': 'Infertility',
+    'Endometrial': 'Endometrial Cancer',
+    'Dysmenorrhea': 'Dysmenorrhea',
+    'Sleep_Quality': 'Sleep Quality',
+    'Focus_Memory': 'Focus & Memory',
+    'Mental_Wellness': 'Mental Wellness',
+    'Mood_Score': 'Mood Check',
+  };
+
+  Map<String, List<MapEntry<String, double>>> _diseaseCategories() {
+    List<MapEntry<String, double>> pick(List<String> keys) => keys
+        .where((k) => _perDiseaseScores.containsKey(k))
+        .map((k) => MapEntry(k, _perDiseaseScores[k]!))
+        .toList();
+
+    List<MapEntry<String, double>> wellness() {
+      final regression =
+          (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
+      final out = <MapEntry<String, double>>[];
+      for (final k in _wellnessOrder) {
+        final v = regression[k];
+        if (v is! Map) continue;
+        double? raw;
+        final ensemble = v['ensemble'];
+        if (ensemble is num) raw = ensemble.toDouble();
+        final preds = v['predictions'];
+        if (raw == null && preds is Map && preds.isNotEmpty) {
+          final first = preds.values.first;
+          if (first is num) raw = first.toDouble();
+        }
+        if (raw == null) continue;
+        out.add(MapEntry(k, (raw / 100).clamp(0.0, 1.0)));
+      }
+      return out;
+    }
+
+    return {
+      'MENTAL HEALTH': _userSex == 'male' ? [...wellness(), ...pick(['ChronicStress'])] : [...wellness(), ...pick(['ChronicStress', 'PMDD'])],
+      'METABOLIC HEALTH': pick(['T2D', 'Metabolic']),
+      'CARDIOVASCULAR & NEUROLOGICAL HEALTH':
+          pick(['CVD', 'Stroke', 'HeartFailure']),
+      'REPRODUCTIVE HEALTH': _userSex == 'male' ? <String>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
+    };
+  }
+
+  String _severityFor(String key, double score) {
+    if (_wellnessDomains.contains(key)) {
+      if (score >= 0.80) return 'Excellent';
+      if (score >= 0.60) return 'Good';
+      if (score >= 0.40) return 'Fair';
+      if (score >= 0.20) return 'Low';
+      return 'Poor';
+    }
+    if (score < 0.20) return 'Minimal';
+    if (score < 0.40) return 'Mild';
+    if (score < 0.60) return 'Moderate';
+    if (score < 0.80) return 'Severe';
+    return 'Extreme';
+  }
+
+  Color _severityColor(String key, String severity) {
+    if (_wellnessDomains.contains(key)) {
+      switch (severity) {
+        case 'Excellent': return AppColors.riskLow;
+        case 'Good': return const Color(0xFF3A7BD5);
+        case 'Fair': return AppColors.warningAmber;
+        case 'Low': return const Color(0xFFE85A2A);
+        default: return AppColors.riskCritical;
+      }
+    }
+    switch (severity) {
+      case 'Minimal': return AppColors.riskLow;
+      case 'Mild': return const Color(0xFF3A7BD5);
+      case 'Moderate': return AppColors.warningAmber;
+      case 'Severe': return AppColors.riskHigh;
+      default: return AppColors.riskCritical;
+    }
+  }
+
+  Widget _buildDownstreamDiseasesCard() {
+    final categories = _diseaseCategories();
+    final anyData = categories.values.any((l) => l.isNotEmpty);
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.error_outline, color: AppColors.primary, size: 20),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('Downstream Health Conditions Risk Status',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800,
+                    color: AppColors.textDark)),
+          ),
+        ]),
+        const SizedBox(height: 14),
+        if (!anyData)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+            decoration: BoxDecoration(
+                color: AppColors.surfaceLight,
+                borderRadius: BorderRadius.circular(10)),
+            child: const Text(
+              'Complete more check-ins to unlock your health conditions risk breakdown.',
+              style: AppTextStyles.smallText, textAlign: TextAlign.center,
+            ),
+          )
+        else
+          for (final cat in categories.entries) ...[
+            if (cat.value.isNotEmpty) ...[
+              Text(cat.key,
+                  style: const TextStyle(fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textMedium, letterSpacing: 0.6)),
+              const SizedBox(height: 8),
+              _diseaseCardGrid(cat.value),
+              const SizedBox(height: 16),
+            ],
+          ],
+      ]),
+    );
+  }
+
+  Widget _diseaseCardGrid(List<MapEntry<String, double>> entries) {
+    final rows = <Widget>[];
+    for (int i = 0; i < entries.length; i += 2) {
+      final chunk = entries.sublist(i, math.min(i + 2, entries.length));
+      rows.add(IntrinsicHeight(
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int j = 0; j < chunk.length; j++) ...[
+            Expanded(child: _diseaseTile(chunk[j])),
+            if (j < chunk.length - 1) const SizedBox(width: 8),
+          ],
+          for (int k = chunk.length; k < 2; k++) ...[
+            const SizedBox(width: 8),
+            const Expanded(child: SizedBox()),
+          ],
+        ]),
+      ));
+      if (i + 2 < entries.length) rows.add(const SizedBox(height: 8));
+    }
+    return Column(children: rows);
+  }
+
+  Widget _diseaseTile(MapEntry<String, double> e) {
+    final key = e.key;
+    final score = e.value;
+    final wellness = _wellnessDomains.contains(key);
+    final severity = _severityFor(key, score);
+    final color = _severityColor(key, severity);
+    final pct = (score * 100).round().clamp(0, 100);
+    final label = _diseaseDisplayNames[key] ?? key;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+          color: color.withOpacity(0.07),
+          borderRadius: BorderRadius.circular(10),
+          border: Border(left: BorderSide(color: color, width: 3))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                color: AppColors.textDark),
+            maxLines: 2, overflow: TextOverflow.ellipsis),
+        const SizedBox(height: 6),
+        Row(children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+                color: color.withOpacity(0.18),
+                borderRadius: BorderRadius.circular(20)),
+            child: Text(severity,
+                style: TextStyle(fontSize: 9,
+                    fontWeight: FontWeight.w800, color: color)),
+          ),
+          const SizedBox(width: 6),
+          Text('$pct%',
+              style: TextStyle(fontSize: 12,
+                  fontWeight: FontWeight.w800, color: color)),
+          const Spacer(),
+          if (wellness)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(20)),
+              child: const Text('Health Index',
+                  style: TextStyle(fontSize: 8,
+                      fontWeight: FontWeight.w800, color: AppColors.primary)),
+            ),
+        ]),
+      ]),
+    );
+  }
+
+  // ── How was this score calculated? ────────────────────────────────────────
+  List<_Explanation> get _explanations {
+    if (_drivers.isEmpty) return [];
+    return _drivers
+        .map((f) => _Explanation(
+            f.displayName,
+            f.explanation.isEmpty
+                ? _defaultExplanation(f.featureKey)
+                : f.explanation))
+        .toList();
+  }
+
+  Widget _driverRow(FeatureDriver f) {
+    final color = f.increasesRisk ? AppColors.riskHigh : AppColors.riskLow;
+    final barFraction =
+        ((f.barPct ?? (f.shapValue.abs() * 500)).clamp(0.0, 100.0)) / 100.0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Expanded(
+              child: Text(f.displayName,
+                  style: AppTextStyles.cardTitle.copyWith(fontSize: 14))),
+          Text(
+              '${f.increasesRisk ? '+' : ''}${f.shapValue.toStringAsFixed(2)}',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+                  color: color)),
+        ]),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+              value: barFraction,
+              minHeight: 6,
+              backgroundColor: const Color(0xFFEEEEEE),
+              valueColor: AlwaysStoppedAnimation<Color>(color)),
+        ),
+        if (f.explanation.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(f.explanation, style: AppTextStyles.cardSubtitle),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildScoreCalculationCard() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('How was this score calculated?',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800,
+                color: AppColors.textDark)),
+        const SizedBox(height: 14),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Text('CONTRIBUTING FACTORS',
+              style: AppTextStyles.smallText.copyWith(
+                  fontWeight: FontWeight.w700, letterSpacing: 0.8,
+                  color: AppColors.textMedium)),
+          GestureDetector(
+              onTap: () => Navigator.pushNamed(context, AppRoutes.shapDetail),
+              child: Row(children: [
+                Text('Details',
+                    style: AppTextStyles.linkText.copyWith(fontSize: 13)),
+                const Icon(Icons.chevron_right,
+                    size: 16, color: AppColors.primary),
+              ])),
+        ]),
+        const SizedBox(height: 12),
+        if (_drivers.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+            decoration: BoxDecoration(
+                color: AppColors.surfaceLight,
+                borderRadius: BorderRadius.circular(10)),
+            child: const Text('Contributing factor details not yet available.',
+                style: AppTextStyles.smallText, textAlign: TextAlign.center),
+          )
+        else
+          Container(
+            decoration: BoxDecoration(
+                color: AppColors.surfaceLight,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.cardBorder)),
+            child:
+                Column(children: _drivers.map((f) => _driverRow(f)).toList()),
+          ),
+        const SizedBox(height: 20),
+        Align(
+            alignment: Alignment.centerLeft,
+            child: Text('WHAT THIS MEANS',
+                style: AppTextStyles.smallText.copyWith(
+                    fontWeight: FontWeight.w700, letterSpacing: 0.8,
+                    color: AppColors.textMedium))),
+        const SizedBox(height: 10),
+        Container(
+          decoration: BoxDecoration(
+              color: AppColors.surfaceLight,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.cardBorder)),
+          child: Column(
+              children: _explanations.asMap().entries.map((e) {
+            return Column(children: [
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                child: Row(children: [
+                  Container(
+                      width: 28, height: 28,
+                      decoration: BoxDecoration(
+                          color: AppColors.riskHigh.withOpacity(0.1),
+                          shape: BoxShape.circle),
+                      child: Center(child: Text('${e.key + 1}',
+                          style: const TextStyle(fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.riskHigh)))),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(e.value.name,
+                            style: AppTextStyles.cardTitle
+                                .copyWith(fontSize: 14)),
+                        const SizedBox(height: 2),
+                        Text(e.value.body,
+                            style: AppTextStyles.cardSubtitle),
+                      ])),
+                ]),
+              ),
+              if (e.key < _explanations.length - 1)
+                const Divider(height: 1, indent: 14, endIndent: 14),
+            ]);
+          }).toList()),
+        ),
+        const SizedBox(height: 16),
+        Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+                color: const Color(0xFFF5F5F5),
+                borderRadius: BorderRadius.circular(10)),
+            child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.info_outline,
+                      size: 14, color: AppColors.textMedium),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(
+                          'This is your ${_userSex == 'male' ? 'MAMH' : 'PMOS'} Risk Score that shows the overall health conditions. Always consult your healthcare provider for treatment decisions.',
+                          style: AppTextStyles.smallText)),
+                ])),
+        const SizedBox(height: 20),
+        Row(children: [
+          Expanded(
+              child: OutlinedButton(
+                  onPressed: () =>
+                      Navigator.pushNamed(context, AppRoutes.riskTrend),
+                  style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      side: const BorderSide(color: AppColors.primary),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12))),
+                  child: const Text('View Trend',
+                      style: AppTextStyles.linkText))),
+          const SizedBox(width: 10),
+          Expanded(
+              child: ElevatedButton(
+                  onPressed: () =>
+                      Navigator.pushNamed(context, AppRoutes.shapDetail),
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12))),
+                  child: const Text('Full Breakdown',
+                      style: AppTextStyles.buttonText))),
+        ]),
+        const SizedBox(height: 24),
+      ]),
     );
   }
 }
@@ -481,38 +785,95 @@ class _RiskTrendState extends State<RiskTrendScreen>
 
   Future<void> _loadTrend() async {
     setState(() => _loading = true);
+
+    // Fire-and-forget background mood triggers — never block the screen,
+    // never let a failure here affect the trend load.
+    unawaited(Future.wait([
+      ApiService.predictMentalHealth(),
+      ApiService.predictMetabolic(),
+      ApiService.predictCardioNeuro(),
+      ApiService.predictReproductive(),
+    ]).catchError((_) => <Map<String, dynamic>>[]));
+
     try {
-      final result = await ApiService.getPredictionHistory();
+      final historyResult = await ApiService.getComprehensiveHistory();
       if (!mounted) return;
-      if (ApiService.isSuccess(result)) {
-        final data = (result['data'] as List?) ?? [];
-        final scored = <_WeekEntry>[];
-        for (int i = 0; i < data.length; i++) {
-          final item = data[i] as Map<String, dynamic>;
-          final score = (item['risk_score'] as num?)?.toDouble() ?? 0.0;
-          final week = (item['week'] as String?) ?? 'W${i + 1}';
-          final date = (item['date'] as String?) ?? '';
-          final prevScore = i > 0 ? (data[i - 1] as Map<String, dynamic>)['risk_score'] as num? : null;
-          final delta = prevScore != null ? score - prevScore.toDouble() : 0.0;
-          scored.add(_WeekEntry(week, date, score, delta));
+
+      if ((historyResult['_statusCode'] as int?) == 401) {
+        await ApiService.clearTokens();
+        if (mounted) {
+          Navigator.pushNamedAndRemoveUntil(context, AppRoutes.login, (r) => false);
         }
-        if (scored.isNotEmpty) {
-          _weeklyData = scored;
-          _chartAnim.forward();
-        } else {
-          _error = 'No prediction history available yet.';
-        }
-      } else {
-        _error = 'Unable to load trend data.';
+        return;
       }
-    } catch (_) {
-      if (mounted) _error = 'Could not load trend data.';
+
+      List rawEntries = [];
+      if (ApiService.isSuccess(historyResult)) {
+        final data = historyResult['data'];
+        if (data is List) rawEntries = data;
+      }
+
+      final parsed = <_WeekEntry>[];
+      for (final e in rawEntries) {
+        if (e is! Map) continue;
+        final item = Map<String, dynamic>.from(e);
+        final score = (item['final_risk_score'] as num?)?.toDouble() ?? 0.0;
+        final dateStr = item['computed_at'] as String?;
+        final d = dateStr != null ? DateTime.tryParse(dateStr) : null;
+        parsed.add(_WeekEntry('', d != null ? _fmtShortDate(d) : (dateStr ?? '—'), score, null, d));
+      }
+
+      // Sort ascending by computed_at — oldest → newest.
+      parsed.sort((a, b) {
+        if (a.rawDate == null || b.rawDate == null) return 0;
+        return a.rawDate!.compareTo(b.rawDate!);
+      });
+
+      // Wn = latest. delta = null on the first (oldest) record → "Baseline".
+      final withDeltas = <_WeekEntry>[];
+      for (int i = 0; i < parsed.length; i++) {
+        final delta = i > 0 ? parsed[i].score - parsed[i - 1].score : null;
+        withDeltas.add(_WeekEntry('W${i + 1}', parsed[i].date, parsed[i].score, delta, parsed[i].rawDate));
+      }
+
+      if (withDeltas.isNotEmpty) {
+        setState(() { _weeklyData = withDeltas; _error = null; });
+        _chartAnim.forward(from: 0);
+      } else {
+        setState(() { _weeklyData = []; _error = 'Not enough data yet.'; });
+      }
+    } catch (e) {
+      debugPrint('>>> RiskTrend _loadTrend error: $e');
+      if (mounted) setState(() => _error = 'Could not load trend data.');
     }
     if (mounted) setState(() => _loading = false);
   }
 
+  String _fmtShortDate(DateTime d) {
+    const months = ['Jan','Feb','Mar','Apr','May','Jun',
+        'Jul','Aug','Sep','Oct','Nov','Dec'];
+    return '${months[d.month - 1]} ${d.day}';
+  }
+
+  static const _kTeal  = Color(0xFF00897B);
+  static const _kRed   = Color(0xFFE74C3C);
+  static const _kGray  = Color(0xFF9CA3AF);
+
+  ({String text, Color color, IconData? icon}) _fmtDelta(double? d) {
+    if (d == null) return (text: '—', color: _kGray, icon: null);
+    if (d.abs() < 0.005) return (text: '+0.00', color: _kGray, icon: null);
+    if (d > 0) return (text: '+${d.toStringAsFixed(2)}', color: _kRed, icon: Icons.north_east);
+    return (text: d.toStringAsFixed(2), color: _kTeal, icon: Icons.south_east);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final vsLastWeek   = _weeklyData.length >= 2 ? _weeklyData.last.delta : null;
+    final eightWkDelta = _weeklyData.length >= 2
+        ? _weeklyData.last.score - _weeklyData.first.score
+        : null;
+    final cur = _fmtDelta(vsLastWeek);
+    final wk8 = _fmtDelta(eightWkDelta);
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -563,26 +924,16 @@ class _RiskTrendState extends State<RiskTrendScreen>
               Expanded(
                   child: _TrendStatBox(
                       label: 'vs Last Week',
-                      value: _weeklyData.length >= 2
-                          ? _weeklyData.last.delta >= 0
-                              ? '+${_weeklyData.last.delta.toStringAsFixed(2)}'
-                              : _weeklyData.last.delta.toStringAsFixed(2)
-                          : '—',
-                      valueColor: _weeklyData.length >= 2 && _weeklyData.last.delta >= 0
-                          ? AppColors.riskHigh : AppColors.riskLow,
-                      isUp: _weeklyData.length >= 2 && _weeklyData.last.delta >= 0)),
+                      value: cur.text,
+                      valueColor: cur.color,
+                      isUp: cur.icon == Icons.north_east)),
               const SizedBox(width: 10),
               Expanded(
                   child: _TrendStatBox(
-                      label: 'Overall Δ',
-                      value: _weeklyData.length >= 2
-                          ? (_weeklyData.last.score - _weeklyData.first.score) >= 0
-                              ? '+${(_weeklyData.last.score - _weeklyData.first.score).toStringAsFixed(2)}'
-                              : (_weeklyData.last.score - _weeklyData.first.score).toStringAsFixed(2)
-                          : '—',
-                      valueColor: _weeklyData.length >= 2 && (_weeklyData.last.score - _weeklyData.first.score) >= 0
-                          ? AppColors.riskHigh : AppColors.riskLow,
-                      isUp: _weeklyData.length >= 2 && (_weeklyData.last.score - _weeklyData.first.score) >= 0)),
+                      label: '8-wk Δ',
+                      value: wk8.text,
+                      valueColor: wk8.color,
+                      isUp: wk8.icon == Icons.north_east)),
             ]),
             const SizedBox(height: 14),
             Container(
@@ -651,22 +1002,37 @@ class _RiskTrendState extends State<RiskTrendScreen>
                             style: AppTextStyles.cardSubtitle),
                       ])),
                   Row(children: [
-                    Icon(
-                        w.delta >= 0
-                            ? Icons.north_east
-                            : Icons.south_east,
-                        size: 13,
-                        color: w.delta >= 0
-                            ? AppColors.riskHigh
-                            : AppColors.riskLow),
-                    const SizedBox(width: 3),
-                    Text(
-                        '${w.delta >= 0 ? '+' : ''}${w.delta.toStringAsFixed(2)}',
-                        style: AppTextStyles.cardTitle.copyWith(
-                            fontSize: 14,
-                            color: w.delta >= 0
-                                ? AppColors.riskHigh
-                                : AppColors.riskLow)),
+                    if (w.delta == null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                            color: _kGray.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(20)),
+                        child: Text('Baseline',
+                            style: AppTextStyles.smallText.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: _kGray)),
+                      )
+                    else ...[
+                      Icon(
+                          w.delta! >= 0
+                              ? Icons.north_east
+                              : Icons.south_east,
+                          size: 13,
+                          color: w.delta! >= 0
+                              ? AppColors.riskHigh
+                              : AppColors.riskLow),
+                      const SizedBox(width: 3),
+                      Text(
+                          '${w.delta! >= 0 ? '+' : ''}${w.delta!.toStringAsFixed(2)}',
+                          style: AppTextStyles.cardTitle.copyWith(
+                              fontSize: 14,
+                              color: w.delta! >= 0
+                                  ? AppColors.riskHigh
+                                  : AppColors.riskLow)),
+                    ],
                   ]),
                 ]),
               )),
@@ -679,6 +1045,11 @@ class _RiskTrendState extends State<RiskTrendScreen>
 }
 
 // ─── SHAP Score Breakdown Screen ──────────────────────────────────────────────
+// Implements the fetch order from §4 of the Score Breakdown spec:
+//   1. stored prediction id -> GET /predictions/{id}/features/
+//   2. if that's empty/404 -> GET /predictions/comprehensive/ -> save its id
+//      -> either use its shap_drivers directly, or re-fetch features/{id}
+//   3. still nothing -> empty state (§6.5)
 class ShapDetailScreen extends StatefulWidget {
   const ShapDetailScreen({super.key});
   @override
@@ -687,12 +1058,14 @@ class ShapDetailScreen extends StatefulWidget {
 
 class _ShapDetailState extends State<ShapDetailScreen>
     with SingleTickerProviderStateMixin {
+  static const _kStoredPredictionId = 'latest_prediction_id';
+
   late final AnimationController _bars = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 900));
 
   bool _loading = true;
   String? _error;
-  List<_BreakdownItem> _items = [];
+  List<FeatureDriver> _drivers = [];
 
   @override
   void initState() {
@@ -706,78 +1079,75 @@ class _ShapDetailState extends State<ShapDetailScreen>
     super.dispose();
   }
 
+  List<FeatureDriver>? _parseFeatures(dynamic raw) {
+    if (raw is! List || raw.isEmpty) return null;
+    return raw
+        .whereType<Map>()
+        .map((e) => FeatureDriver.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   Future<void> _loadData() async {
-    setState(() => _loading = true);
+    setState(() { _loading = true; _error = null; });
+    List<FeatureDriver>? drivers;
+
     try {
-      final pcosResult = await ApiService.getPcosRiskScore();
+      final prefs = await SharedPreferences.getInstance();
+      final storedId = prefs.getString(_kStoredPredictionId);
 
-      if (ApiService.isSuccess(pcosResult)) {
-        final data = (pcosResult['data'] as Map<String, dynamic>?) ?? pcosResult;
-        final shap = (data['shap_values'] as Map<String, dynamic>?) ??
-            (data['feature_contributions'] as Map<String, dynamic>?) ?? {};
-        final features = (data['features'] as Map<String, dynamic>?) ?? {};
-        final rawVals = (data['raw_values'] as Map<String, dynamic>?) ??
-            (data['feature_values'] as Map<String, dynamic>?) ??
-            features;
-        final vsLast = (data['vs_last_week'] as Map<String, dynamic>?) ??
-            (data['week_over_week'] as Map<String, dynamic>?) ?? {};
-
-        if (shap.isNotEmpty) {
-          _items = shap.entries.map((e) {
-            final name = e.key;
-            final shapVal = (e.value as num).toDouble();
-            final rawVal = (rawVals[name]?.toString()) ?? '—';
-            final shapStr = shapVal.abs().toStringAsFixed(2);
-            final deltaStr = vsLast.containsKey(name)
-                ? '${shapVal >= 0 ? '+' : ''}${shapVal.toStringAsFixed(2)} vs last wk'
-                : '—';
-            return _BreakdownItem(name, rawVal, shapStr, deltaStr, shapVal >= 0);
-          }).toList()
-            ..sort((a, b) => double.parse(b.shap).compareTo(double.parse(a.shap)));
-        } else {
-          _error = 'No SHAP breakdown available yet.';
+      // Step 2: try the stored prediction id first.
+      if (storedId != null) {
+        try {
+          final res = await ApiService.getPredictionFeatures(storedId);
+          if (ApiService.isSuccess(res)) {
+            final data = (res['data'] as Map<String, dynamic>?) ?? {};
+            drivers = _parseFeatures(data['features']);
+          }
+          // 404 or empty features -> fall through to step 3 below.
+        } catch (e) {
+          debugPrint('>>> ShapDetail features/$storedId error: $e');
         }
-
-        if (_items.isNotEmpty) _bars.forward();
-      } else {
-        _error = 'Unable to load score breakdown.';
       }
-    } catch (_) {
-      if (mounted) _error = 'Could not load breakdown data.';
+
+      // Step 3: fall back to the latest comprehensive prediction.
+      if (drivers == null) {
+        try {
+          final compRes = await ApiService.getComprehensivePrediction();
+          if (ApiService.isSuccess(compRes)) {
+            final data = (compRes['data'] as Map<String, dynamic>?) ?? {};
+            final id = data['id'] as String?;
+            if (id != null) await prefs.setString(_kStoredPredictionId, id);
+
+            // Prefer shap_drivers straight off the comprehensive payload
+            // if present, to save a round trip.
+            drivers = _parseFeatures(data['shap_drivers']);
+
+            if (drivers == null && id != null) {
+              final featRes = await ApiService.getPredictionFeatures(id);
+              if (ApiService.isSuccess(featRes)) {
+                final fData = (featRes['data'] as Map<String, dynamic>?) ?? {};
+                drivers = _parseFeatures(fData['features']);
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('>>> ShapDetail comprehensive fallback error: $e');
+        }
+      }
+
+      if (drivers != null && drivers.isNotEmpty) {
+        // §6.1 — sort by descending |shap_value|.
+        drivers.sort((a, b) => b.shapValue.abs().compareTo(a.shapValue.abs()));
+        _drivers = drivers;
+        _bars.forward(from: 0);
+      } else {
+        _drivers = [];
+      }
+    } catch (e) {
+      debugPrint('>>> ShapDetail _loadData error: $e');
+      _error = 'Could not load breakdown data.';
     }
     if (mounted) setState(() => _loading = false);
-  }
-
-  String _mlSubLabel(String name) {
-    const map = {
-      'CycleWithPeakorNot': 'anovulatory_rate',
-      'LengthofCycle': 'mean_cycle_len',
-      'LengthofLutealPhase': 'mean_luteal · luteal_std',
-      'TotalMensesScore': 'mean_menses_score',
-      'CLV': 'cycle variability SD',
-      'n_cycles': 'logged cycles',
-    };
-    return map[name] ?? '';
-  }
-
-  String _descriptionFor(String name) {
-    const defaults = {
-      'LH/FSH Ratio': 'Elevated LH ratio contributes to hormonal imbalance risk.',
-      'Fasting Insulin': 'Higher insulin levels indicate insulin resistance, a key PMOS driver.',
-      'CycleWithPeakorNot': 'Anovulatory cycles detected — no ovulation peak logged this cycle.',
-      'LengthofCycle': 'Irregular cycle length (oligomenorrhea) confirms irregular cycles.',
-      'Ovarian Volume': 'Enlarged ovaries with multiple follicles detected.',
-      'LengthofLutealPhase': 'Luteal phase computed from cycle length minus estimated ovulation day.',
-      'BMI': 'Your BMI is within a healthy range, lowering overall risk.',
-      'TotalMensesScore': 'Bleeding intensity score derived from daily flow logs.',
-      'Hirsutism Score': 'Modified Ferriman-Gallwey score indicates hair growth level.',
-      'PHQ-4 Score': 'Psychological distress score from daily mood check-ins.',
-      'HbA1c': 'HbA1c reflects average blood glucose over the past 3 months.',
-      'Acne Severity': 'Acne severity logged from evening check-ins.',
-      'CLV': 'Cycle Length Variability — SD of cycle lengths exceeding normal threshold.',
-      'n_cycles': 'Number of logged cycles — more cycles improve model confidence.',
-    };
-    return defaults[name] ?? 'This feature contributes to your overall risk assessment.';
   }
 
   @override
@@ -801,187 +1171,239 @@ class _ShapDetailState extends State<ShapDetailScreen>
         ]),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-          : RefreshIndicator(
-              onRefresh: _loadData,
-              child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
-        child: AnimatedBuilder(
-          animation: _bars,
-          builder: (_, __) {
-            final p = CurvedAnimation(
-                    parent: _bars, curve: Curves.easeOutCubic)
-                .value;
-            return Column(children: [
-              if (_error != null)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                      color: AppColors.warningAmber.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
-                  child: Row(children: [
-                    const Icon(Icons.info_outline, size: 14, color: AppColors.warningAmber),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(_error!, style: AppTextStyles.smallText)),
-                  ]),
-                ),
-              // Cycle variables info banner
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withOpacity(0.06),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                      color: AppColors.primary.withOpacity(0.15)),
-                ),
-                child: const Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Icon(Icons.info_outline,
-                      size: 13, color: AppColors.primary),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Cycle variables (CycleWithPeakorNot, LengthofCycle, LengthofLutealPhase, '
-                      'TotalMensesScore, CLV) are logged via Period Tracking and contribute directly to the risk model.',
-                      style: TextStyle(
-                          fontSize: 11, color: AppColors.textMedium),
+          ? _buildLoadingSkeleton()
+          : _drivers.isEmpty
+              ? _buildEmptyState()
+              : RefreshIndicator(
+                  onRefresh: _loadData,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    child: AnimatedBuilder(
+                      animation: _bars,
+                      builder: (_, __) {
+                        final p = CurvedAnimation(
+                                parent: _bars, curve: Curves.easeOutCubic)
+                            .value;
+                        return Column(children: [
+                          if (_error != null)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                  color: AppColors.warningAmber.withOpacity(0.08),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                      color: AppColors.warningAmber.withOpacity(0.3))),
+                              child: Row(children: [
+                                const Icon(Icons.info_outline,
+                                    size: 14, color: AppColors.warningAmber),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text(_error!,
+                                    style: AppTextStyles.smallText)),
+                              ]),
+                            ),
+                          _buildLegend(),
+                          const SizedBox(height: 14),
+                          ..._drivers.map((f) => _driverCard(f, p)),
+                          Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFFF5F5F5),
+                                  borderRadius: BorderRadius.circular(10)),
+                              child: const Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(Icons.info_outline,
+                                        size: 14, color: AppColors.textMedium),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                        child: Text(
+                                            'SHAP values show how each feature pushes the score up or down from a baseline. Larger bars = stronger contribution. Week-over-week changes highlight what shifted since your last assessment.',
+                                            style: AppTextStyles.smallText)),
+                                  ])),
+                          const SizedBox(height: 16),
+                        ]);
+                      },
                     ),
                   ),
-                ]),
-              ),
-
-              ..._items.map((item) => Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                        color: AppColors.surfaceWhite,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.cardBorder)),
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(children: [
-                            Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                    color: (item.positive
-                                            ? AppColors.riskHigh
-                                            : AppColors.riskLow)
-                                        .withOpacity(0.1),
-                                    borderRadius:
-                                        BorderRadius.circular(8)),
-                                child: Icon(
-                                    item.positive
-                                        ? Icons.north_east
-                                        : Icons.south_east,
-                                    size: 15,
-                                    color: item.positive
-                                        ? AppColors.riskHigh
-                                        : AppColors.riskLow)),
-                            const SizedBox(width: 10),
-                            Expanded(
-                                child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                  Text(item.name,
-                                      style: AppTextStyles.cardTitle
-                                          .copyWith(fontSize: 14)),
-                                  Row(children: [
-                                    Text(item.rawValue,
-                                        style:
-                                            AppTextStyles.cardSubtitle),
-                                    if (_mlSubLabel(item.name)
-                                        .isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets
-                                            .symmetric(
-                                            horizontal: 6, vertical: 1),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.primary
-                                              .withOpacity(0.08),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                            _mlSubLabel(item.name),
-                                            style: const TextStyle(
-                                                fontSize: 9,
-                                                color: AppColors.primary,
-                                                fontWeight:
-                                                    FontWeight.w600)),
-                                      ),
-                                    ],
-                                  ]),
-                                ])),
-                            Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.end,
-                                children: [
-                                  Text(
-                                      '${item.positive ? '+' : '-'}${item.shap}',
-                                      style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
-                                          color: item.positive
-                                              ? AppColors.riskHigh
-                                              : AppColors.riskLow)),
-                                  Text(item.vsLastWk,
-                                      style: AppTextStyles.smallText
-                                          .copyWith(fontSize: 10)),
-                                ]),
-                          ]),
-                          const SizedBox(height: 8),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                                value:
-                                    double.parse(item.shap) / 0.15 * p,
-                                minHeight: 6,
-                                backgroundColor: const Color(0xFFEEEEEE),
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                    item.positive
-                                        ? AppColors.riskHigh
-                                        : AppColors.riskLow)),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(_descriptionFor(item.name),
-                              style: AppTextStyles.cardSubtitle),
-                        ]),
-                  )),
-
-              Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                      color: const Color(0xFFF5F5F5),
-                      borderRadius: BorderRadius.circular(10)),
-                  child: const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.info_outline,
-                            size: 14, color: AppColors.textMedium),
-                        SizedBox(width: 8),
-                        Expanded(
-                            child: Text(
-                                'SHAP values show how each feature pushes the score up or down from a baseline. Larger bars = stronger contribution. Week-over-week changes highlight what shifted since your last assessment.',
-                                style: AppTextStyles.smallText)),
-                      ])),
-              const SizedBox(height: 16),
-            ]);
-          },
-        ),
-      ),
-      ),
+                ),
     );
   }
+
+  // §6.2 legend: ↗ increases risk (red), ↘ decreases risk (teal).
+  Widget _buildLegend() => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.cardBorder)),
+        child: Row(children: [
+          const Icon(Icons.north_east, size: 14, color: Color(0xFFE74C3C)),
+          const SizedBox(width: 4),
+          const Text('Increases risk',
+              style: TextStyle(fontSize: 12, color: Color(0xFFE74C3C),
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(width: 16),
+          const Icon(Icons.south_east, size: 14, color: Color(0xFF00897B)),
+          const SizedBox(width: 4),
+          const Text('Decreases risk',
+              style: TextStyle(fontSize: 12, color: Color(0xFF00897B),
+                  fontWeight: FontWeight.w600)),
+        ]),
+      );
+
+  // §6.2 per-driver card.
+  Widget _driverCard(FeatureDriver f, double progress) {
+    const increaseColor = Color(0xFFE74C3C);
+    const decreaseColor = Color(0xFF00897B);
+    final color = f.increasesRisk ? increaseColor : decreaseColor;
+
+    // Bar width: server-provided bar_pct if present, else
+    // min(|shap_value| * 500, 100)% per §6.2.
+    final barFraction = ((f.barPct ?? (f.shapValue.abs() * 500))
+            .clamp(0.0, 100.0)) /
+        100.0;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(
+              width: 32, height: 32,
+              decoration: BoxDecoration(
+                  color: color.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(8)),
+              child: Icon(
+                  f.increasesRisk ? Icons.north_east : Icons.south_east,
+                  size: 15, color: color)),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(f.displayName,
+                    style: AppTextStyles.cardTitle.copyWith(fontSize: 14)),
+                const SizedBox(height: 2),
+                Text(formatDriverValue(f), style: AppTextStyles.cardSubtitle),
+              ])),
+          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text('${f.increasesRisk ? '+' : ''}${f.shapValue.toStringAsFixed(2)}',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+                    color: color)),
+            const SizedBox(height: 2),
+            _vsLastWeekText(f.vsLastWeek),
+          ]),
+        ]),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+              value: barFraction * progress,
+              minHeight: 6,
+              backgroundColor: const Color(0xFFEEEEEE),
+              valueColor: AlwaysStoppedAnimation<Color>(color)),
+        ),
+        if (f.explanation.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(f.explanation, style: AppTextStyles.cardSubtitle),
+        ],
+      ]),
+    );
+  }
+
+  // §6.4 week-over-week delta text.
+  Widget _vsLastWeekText(VsLastWeek? vs) {
+    if (vs == null) {
+      return const Text('—',
+          style: TextStyle(fontSize: 10, color: AppColors.textLight));
+    }
+    if (vs.direction == 'stable') {
+      return const Text('No change',
+          style: TextStyle(fontSize: 10, color: AppColors.textLight));
+    }
+    final color = vs.direction == 'up'
+        ? const Color(0xFFE74C3C)
+        : const Color(0xFF00897B);
+    final icon = vs.direction == 'up' ? Icons.north_east : Icons.south_east;
+    final label = vs.label.isNotEmpty
+        ? vs.label
+        : '${vs.delta >= 0 ? '+' : ''}${vs.delta.toStringAsFixed(2)} vs last wk';
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, size: 10, color: color),
+      const SizedBox(width: 2),
+      Text(label, style: TextStyle(fontSize: 10, color: color)),
+    ]);
+  }
+
+  // §6.5 loading skeleton — 4 placeholder cards.
+  Widget _buildLoadingSkeleton() => ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: 4,
+        itemBuilder: (_, __) => Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+              color: AppColors.surfaceWhite,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.cardBorder)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Container(width: 32, height: 32,
+                  decoration: BoxDecoration(
+                      color: AppColors.surfaceLight,
+                      borderRadius: BorderRadius.circular(8))),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(height: 14, color: AppColors.surfaceLight),
+              ),
+            ]),
+            const SizedBox(height: 12),
+            Container(height: 6, color: AppColors.surfaceLight),
+          ]),
+        ),
+      );
+
+  // §6.5 empty state.
+  Widget _buildEmptyState() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('📋', style: TextStyle(fontSize: 48)),
+            const SizedBox(height: 16),
+            Text('Feature Details Coming Soon',
+                style: AppTextStyles.cardTitle.copyWith(fontSize: 17),
+                textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            const Text(
+              'Run a new assessment to generate a fresh breakdown of what\'s '
+              'driving your risk score.',
+              style: AppTextStyles.cardSubtitle,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () => Navigator.pop(context),
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12))),
+                  child: const Text('Back to Results',
+                      style: TextStyle(color: Colors.white,
+                          fontWeight: FontWeight.w600, fontSize: 15)),
+              ),
+            ),
+          ]),
+        ),
+      );
 }
 
 // ─── TriageNoLabsScreen ───────────────────────────────────────────────────────
@@ -1059,15 +1481,20 @@ class TriageNoLabsScreen extends StatelessWidget {
 
 // ─── Clinical Referral Screen ─────────────────────────────────────────────────
 class ClinicalReferralScreen extends StatelessWidget {
-  const ClinicalReferralScreen({super.key});
+  final double riskScore;
+  final String riskTier;
+  const ClinicalReferralScreen(
+      {super.key, required this.riskScore, required this.riskTier});
   @override
-  Widget build(BuildContext context) {
-    return const _ReferralMainScreen();
-  }
+  Widget build(BuildContext context) =>
+      _ReferralMainScreen(riskScore: riskScore, riskTier: riskTier);
 }
 
 class _ReferralMainScreen extends StatelessWidget {
-  const _ReferralMainScreen();
+  final double riskScore;
+  final String riskTier;
+  const _ReferralMainScreen(
+      {required this.riskScore, required this.riskTier});
 
   static const _evaluations = [
     'Complete hormone panel (FSH, LH, testosterone, DHEA-S)',
@@ -1129,18 +1556,22 @@ class _ReferralMainScreen extends StatelessWidget {
                       decoration: BoxDecoration(
                           color: AppColors.warningAmber,
                           borderRadius: BorderRadius.circular(20)),
-                      child: const Text('Urgent',
-                          style: TextStyle(
+                      child: Text(
+                          riskTier.toLowerCase() == 'critical' ||
+                                  riskTier.toLowerCase() == 'high'
+                              ? 'Urgent'
+                              : 'Routine',
+                          style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                               color: Colors.white))),
                   const SizedBox(width: 8),
-                  Text('Risk Score: 0.78',
+                  Text('Risk Score: ${riskScore.toStringAsFixed(2)}',
                       style: AppTextStyles.cardSubtitle
                           .copyWith(fontSize: 12)),
                 ]),
                 const SizedBox(height: 6),
-                Text('High Risk Detected',
+                Text('$riskTier Risk Detected',
                     style:
                         AppTextStyles.cardTitle.copyWith(fontSize: 15)),
                 const SizedBox(height: 2),
@@ -1305,7 +1736,8 @@ class _ReferralMainScreen extends StatelessWidget {
                 onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const _ClinicalSummaryPage())),
+                        builder: (_) => _ClinicalSummaryPage(
+                            riskScore: riskScore, riskTier: riskTier))),
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   decoration: BoxDecoration(
@@ -1328,7 +1760,8 @@ class _ReferralMainScreen extends StatelessWidget {
                 onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const _ClinicalSummaryPage())),
+                        builder: (_) => _ClinicalSummaryPage(
+                            riskScore: riskScore, riskTier: riskTier))),
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   decoration: BoxDecoration(
@@ -1378,7 +1811,13 @@ class _ReferralMainScreen extends StatelessWidget {
 
 // ── Clinical Summary / PDF Preview ────────────────────────────────────────────
 class _ClinicalSummaryPage extends StatefulWidget {
-  const _ClinicalSummaryPage();
+  final double riskScore;
+  final String riskTier;
+  final double? previousScore;
+  const _ClinicalSummaryPage(
+      {required this.riskScore,
+      required this.riskTier,
+      this.previousScore});
   @override
   State<_ClinicalSummaryPage> createState() => _ClinicalSummaryState();
 }
@@ -1388,16 +1827,49 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
   bool _clinicalOpen = false;
   bool _referralOpen = false;
   String? _userSex;
+  String _patientName = '';
+  String _patientId = '';
+  int? _patientAge;
+
+  static const _monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+
+  String _formatDate(DateTime d) =>
+      '${_monthNames[d.month - 1]} ${d.day}, ${d.year}';
+
+  String _formatDelta(double delta) =>
+      (delta >= 0 ? '+' : '') + delta.toStringAsFixed(2);
 
   @override
   void initState() {
     super.initState();
     _loadSex();
+    _loadProfile();
   }
 
   Future<void> _loadSex() async {
     final sex = (await SharedPreferences.getInstance()).getString('user_sex');
     if (mounted) setState(() => _userSex = sex);
+  }
+
+  Future<void> _loadProfile() async {
+    try {
+      final res = await ApiService.getMe();
+      if (!mounted) return;
+      if (ApiService.isSuccess(res)) {
+        final data = (res['data'] as Map<String, dynamic>?) ?? {};
+        final name = (data['full_name'] as String?) ?? '';
+        final id = (data['unique_id'] as String?) ?? '';
+        final age = (data['age'] as num?)?.toInt();
+        setState(() {
+          _patientName = name;
+          _patientId = id;
+          _patientAge = age;
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -1470,28 +1942,28 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                       style: AppTextStyles.cardSubtitle),
                 ])),
                 const SizedBox(width: 8),
-                const Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Text('Generated: March 10, 2024',
+                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Text('Generated: ${_formatDate(DateTime.now())}',
                       style: AppTextStyles.smallText),
-                  SizedBox(height: 2),
-                  Text('ID: PT-2024-0892',
+                  const SizedBox(height: 2),
+                  Text('ID: ${_patientId.isEmpty ? '—' : _patientId}',
                       style: AppTextStyles.smallText),
                 ]),
               ]),
               const SizedBox(height: 14),
               const Divider(height: 1, color: Color(0xFFF2F4F7)),
               const SizedBox(height: 14),
-              const Row(children: [
+              Row(children: [
                 Flexible(
                     child: _SummaryInfoCell(
                         icon: Icons.person_outline,
                         label: 'Patient',
-                        value: 'Sarah Johnson')),
+                        value: _patientName.isEmpty ? '—' : _patientName)),
                 Flexible(
                     child: _SummaryInfoCell(
                         icon: Icons.calendar_today_outlined,
                         label: 'Age',
-                        value: '28 years')),
+                        value: _patientAge != null ? '${_patientAge} years' : '—')),
               ]),
             ]),
           ),
@@ -1515,7 +1987,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                   Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                    Text('0.68',
+                    Text(widget.riskScore.toStringAsFixed(2),
                         style: AppTextStyles.cardTitle
                             .copyWith(fontSize: 32)),
                     const SizedBox(width: 10),
@@ -1525,29 +1997,30 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                         decoration: BoxDecoration(
                             color: AppColors.riskHigh.withOpacity(0.12),
                             borderRadius: BorderRadius.circular(20)),
-                        child: const Text('High Risk',
-                            style: TextStyle(
+                        child: Text(widget.riskTier,
+                            style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: AppColors.riskHigh))),
                   ]),
                 ]),
-                const Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                  Text('vs Previous', style: AppTextStyles.smallText),
-                  SizedBox(height: 4),
-                  Row(children: [
-                    Icon(Icons.north_east,
-                        size: 14, color: AppColors.riskHigh),
-                    SizedBox(width: 4),
-                    Text('+0.16',
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.riskHigh)),
+                if (widget.previousScore != null)
+                  Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                    Text('vs Previous', style: AppTextStyles.smallText),
+                    SizedBox(height: 4),
+                    Row(children: [
+                      Icon(Icons.north_east,
+                          size: 14, color: AppColors.riskHigh),
+                      SizedBox(width: 4),
+                      Text(_formatDelta(widget.riskScore - widget.previousScore!),
+                          style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.riskHigh)),
+                    ]),
                   ]),
-                ]),
               ]),
               const SizedBox(height: 12),
               const Row(children: [
@@ -2333,11 +2806,18 @@ class _TrendLinePainter extends CustomPainter {
       tp.paint(canvas, Offset(0, y - 10));
     }
     final n = scores.length;
-    Offset pt(int i) => Offset(i / (n - 1) * w,
+    // FIX: guard against n == 1 (division by zero → NaN offsets → canvas
+    // silently draws nothing). This is what made the mobile graph render
+    // completely blank whenever only a single data point (e.g. just
+    // "today") made it through, which was the case while the history
+    // parsing bug above was still active. With n <= 1 we just center the
+    // single point instead of dividing by (n - 1) == 0.
+    Offset pt(int i) => Offset(
+        n <= 1 ? w / 2 : i / (n - 1) * w,
         h - (scores[i] - minY) / (maxY - minY) * h);
     final fill = Path()..moveTo(pt(0).dx, h);
     for (int i = 0; i < n; i++) {
-      if (i / (n - 1) > progress) break;
+      if (i / math.max(n - 1, 1) > progress) break;
       fill.lineTo(pt(i).dx, pt(i).dy);
     }
     fill.lineTo(pt(0).dx, h);
@@ -2350,7 +2830,7 @@ class _TrendLinePainter extends CustomPainter {
     final path = Path();
     bool started = false;
     for (int i = 0; i < n; i++) {
-      if (i / (n - 1) > progress) break;
+      if (i / math.max(n - 1, 1) > progress) break;
       if (!started) {
         path.moveTo(pt(i).dx, pt(i).dy);
         started = true;
@@ -2367,7 +2847,8 @@ class _TrendLinePainter extends CustomPainter {
           ..strokeJoin = StrokeJoin.round
           ..strokeCap = StrokeCap.round);
     for (int i = 0; i < n; i++) {
-      if (i / (n - 1) > progress) break;
+      if (i / math.max(n - 1, 1) > progress) break;
+      if (n > 6 && i % 2 != 0) continue;
       final p = pt(i);
       canvas.drawCircle(p, 4, Paint()..color = AppColors.primary);
       canvas.drawCircle(
@@ -2418,13 +2899,6 @@ class _TrendLinePainter extends CustomPainter {
 }
 
 // ─── Data models ──────────────────────────────────────────────────────────────
-class _Factor {
-  final String name;
-  final double value;
-  final bool positive;
-  const _Factor(this.name, this.value, this.positive);
-}
-
 class _Explanation {
   final String name, body;
   const _Explanation(this.name, this.body);
@@ -2432,13 +2906,91 @@ class _Explanation {
 
 class _WeekEntry {
   final String week, date;
-  final double score, delta;
-  const _WeekEntry(this.week, this.date, this.score, this.delta);
+  final double score;
+  final double? delta; // null => this is the baseline (oldest) entry
+  final DateTime? rawDate;
+  const _WeekEntry(this.week, this.date, this.score, this.delta, [this.rawDate]);
 }
 
-class _BreakdownItem {
-  final String name, rawValue, shap, vsLastWk;
-  final bool positive;
-  const _BreakdownItem(
-      this.name, this.rawValue, this.shap, this.vsLastWk, this.positive);
+/// Week-over-week delta for a single feature driver (§5 of spec).
+class VsLastWeek {
+  final double delta;
+  final String direction; // "up" | "down" | "stable"
+  final String label;
+  const VsLastWeek({required this.delta, required this.direction, required this.label});
+
+  factory VsLastWeek.fromJson(Map<String, dynamic> j) => VsLastWeek(
+        delta: (j['delta'] as num?)?.toDouble() ?? 0.0,
+        direction: (j['direction'] as String?) ?? 'stable',
+        label: (j['label'] as String?) ?? '',
+      );
+}
+
+/// One SHAP-style contribution driver, as returned by
+/// GET /predictions/{id}/features/ (or /predictions/comprehensive/'s
+/// shap_drivers field). Matches §5 of the Score Breakdown spec.
+class FeatureDriver {
+  final String featureKey;
+  final String displayName;
+  final double value;
+  final String unit;
+  final double shapValue;   // signed; positive = increases risk
+  final String direction;   // "increases_risk" | "decreases_risk"
+  final double? barPct;
+  final String explanation;
+  final VsLastWeek? vsLastWeek;
+
+  const FeatureDriver({
+    required this.featureKey,
+    required this.displayName,
+    required this.value,
+    required this.unit,
+    required this.shapValue,
+    required this.direction,
+    required this.barPct,
+    required this.explanation,
+    required this.vsLastWeek,
+  });
+
+  bool get increasesRisk => direction == 'increases_risk';
+
+  factory FeatureDriver.fromJson(Map<String, dynamic> j) {
+    final shap = (j['shap_value'] as num?)?.toDouble() ?? 0.0;
+    return FeatureDriver(
+      featureKey: (j['feature_key'] as String?) ?? '',
+      displayName: (j['display_name'] as String?) ??
+          (j['feature_key'] as String?) ?? 'Unknown factor',
+      value: (j['value'] as num?)?.toDouble() ?? 0.0,
+      unit: (j['unit'] as String?) ?? '',
+      shapValue: shap,
+      direction: (j['direction'] as String?) ??
+          (shap >= 0 ? 'increases_risk' : 'decreases_risk'),
+      barPct: (j['bar_pct'] as num?)?.toDouble(),
+      explanation: (j['explanation'] as String?) ?? '',
+      vsLastWeek: j['vs_last_week'] is Map
+          ? VsLastWeek.fromJson(Map<String, dynamic>.from(j['vs_last_week'] as Map))
+          : null,
+    );
+  }
+}
+
+/// Formats a driver's raw value using its unit, per §6.3 of the spec.
+String formatDriverValue(FeatureDriver f) {
+  final v = f.value;
+  final vStr = v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+  switch (f.unit) {
+    case '/36':
+    case '/12':
+    case '/10':
+      return '$vStr${f.unit}';
+    case 'kg/m²':
+      return '$vStr kg/m²';
+    case 'µIU/mL':
+      return '$vStr µIU/mL';
+    case '%':
+      return '$vStr%';
+    default:
+      if (f.unit.isNotEmpty) return '$vStr ${f.unit}';
+      return vStr;
+  }
 }

@@ -2,12 +2,14 @@ import 'package:ai_mshm/conversion_list_screen.dart';
 import 'package:flutter/material.dart';
 import 'dart:math' as math;
 import 'dart:async';
+import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
 import 'api_service.dart';
 import 'app_notifications.dart';
+import 'notification_provider.dart';
 import 'tool_card.dart';
 import 'rppg_capture_screen.dart';
 
@@ -29,12 +31,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _userSex;
   int    _completeness    = 0;
   bool   _missedYesterday = false;
+  // FIX: surfaces failures from _loadTodayStatus (e.g. the backend's
+  // Render free-tier cold-start TLS handshake errors) instead of silently
+  // leaving completeness/streak/status stuck at stale values with no
+  // indication anything went wrong.
+  String? _todayStatusError;
 
   // ── GET /predictions/comprehensive/ (fallback /predictions/pcos/) ─────────
-  // NOTE: this block feeds ONLY the top risk gauge (final score / tier /
-  // per-disease mini-grid). It is a distinct, intentionally-composite
-  // feature and is never used to populate the four live model panels below
-  // — that was the source of the mobile/web mismatch and has been removed.
   bool   _loadingComprehensive = false;
   double _finalRiskScore       = 0.0;
   double _pcosSpecificScore    = 0.0;
@@ -46,11 +49,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   DateTime? _comprehensiveLastUpdated;
 
   // ── per-model live panels ──────────────────────────────────────────────────
-  // Each of these is populated from exactly ONE documented live endpoint —
-  // the same ones the web dashboard calls. If an endpoint doesn't return a
-  // given disease (or fails / guardrails out), that disease simply does not
-  // appear. Nothing here is ever backfilled from another model's data or
-  // from the cached comprehensive/pcos snapshot.
   bool _loadingPredictions = false;
 
   Map<String, dynamic>? _symptomIntensity;      // GET /predictions/latest/
@@ -58,32 +56,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _rppgMetabolic;         // POST /rppg/predict/metabolic-cardio
   int?    _rppgMetabolicSessionCount;
 
-  bool    _rppgMetabolicUnavailable = false;    // guardrail / call failed outright
+  bool    _rppgMetabolicUnavailable = false;
   Map<String, dynamic>? _rppgStress;            // POST /rppg/predict/stress-reproductive
   int?    _rppgStressSessionCount;
 
   bool    _rppgStressUnavailable = false;
   Map<String, dynamic>? _moodPredictions;       // POST /mood/predict/mental-health
-  bool    _moodUnavailable = false;             // 422 insufficient data (<3 days)
+  bool    _moodUnavailable = false;
+
+  // GET /rppg-v8/sessions + /rppg-v8/predict (latest session metrics).
+  Map<String, dynamic>? _passiveSensing;
 
   static const int _kMetabolicCardioRequiredDays = 30;
   static const int _kStressReproductiveRequiredDays = 7;
 
+  // Whether the "Downstream Health Conditions Breakdown" (per-source) section is expanded.
+  bool _breakdownExpanded = false;
+
   // ── today's summary (SDNN/HRV, RMSSD, fatigue, mood) ──────────────────────
-  // GET /checkin/summary/<date>/ (documented §3.12) + GET /mood/history
-  // (documented §5.8), reading today's entry out of it. The previously-tried
-  // GET /mood/summary/today/ is not in the API reference at all and has been
-  // removed — it was just 404ing silently.
   bool _loadingSummary = false;
   Map<String, dynamic>? _checkinSummary;
   Map<String, dynamic>? _moodToday;
-
-  // Latest mood prediction severity from GET /mood/predictions/latest
   String? _moodSeverity;
 
-  // Fallback HRV/RMSSD source (GET /rppg/sessions) used when today's checkin
-  // summary doesn't carry hrv_rmssd_ms — e.g. HRV capture was skipped
-  // during check-in. Shown labelled as "last capture" rather than hidden.
   double?   _latestRmssd;
   DateTime? _latestRmssdAt;
 
@@ -93,6 +88,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _sleepDone = false;
   bool _moodDone = false;
   bool _focusDone = false;
+  double? _moodCheckValence;
 
   // ── helpers ───────────────────────────────────────────────────────────────
   static int    get _hour      => DateTime.now().hour;
@@ -163,6 +159,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    // FIX: the backend runs on Render's free tier, which spins the service
+    // down after ~15 minutes of inactivity. Cold starts take 30-60+
+    // seconds, and the burst of requests fired below (today-status,
+    // predictions, summary, etc.) landing mid-restart is what was causing
+    // the intermittent TLS handshake failures (BAD_DECRYPT,
+    // TLSV1_ALERT_UNRECOGNIZED_NAME) seen in logcat. Firing a lightweight
+    // wake-up call first — and not awaiting it — gives Render a head start
+    // warming up before the real requests go out.
+    ApiService.wakeUp();
     _loadSex();
     _loadTodayStatus();
     _loadUserProfile();
@@ -171,6 +176,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _loadTodaySummary();
     _loadLatestRmssd();
     _loadToolsCompletion();
+    _loadMoodCheckToday();
+    _loadPassiveSensing();
+    // Load notifications so the dashboard bell badge shows the unread count
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) NotificationsProvider.of(context).loadNotifications();
+    });
   }
 
   Future<void> _loadSex() async {
@@ -179,7 +190,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (mounted && cached != null) setState(() => _userSex = cached);
   }
 
-  // ── loaders ───────────────────────────────────────────────────────────────
+  // ── loaders (unchanged data-fetching logic) ────────────────────────────────
 
   Future<void> _loadUserProfile() async {
     try {
@@ -214,18 +225,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _streak          = (data['streak_days'] as num?)?.toInt() ?? 0;
         _completeness    = (data['completeness_pct'] as num?)?.toInt() ?? 0;
         _missedYesterday = missed == true || (missed is List && missed.isNotEmpty);
+        _todayStatusError = null;
       });
       if (_morningStatus == 'complete' && _eveningStatus == 'complete') {
         _triggerMLPipeline();
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('>>> _loadTodayStatus error: $e');
+      if (mounted) {
+        setState(() =>
+            _todayStatusError = 'Could not refresh check-in status. Pull down to retry.');
+      }
+    }
     finally { if (mounted) setState(() => _loadingToday = false); }
   }
 
-  /// GET /checkin/summary/<today>/ + GET /mood/history (today's entry only).
-  /// Checks both snake_case and camelCase field names — the merged daily
-  /// mood row can come back either way depending on which endpoint served
-  /// it, and matching only snake_case silently hid the Mood chip.
   Future<void> _loadTodaySummary() async {
     setState(() => _loadingSummary = true);
     try {
@@ -284,14 +298,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  /// GET /rppg/sessions — fallback HRV/RMSSD source for Today's Summary when
-  /// the checkin summary itself has no hrv_rmssd_ms for today (e.g. HRV
-  /// capture was skipped). Rather than hiding the metric, we show the most
-  /// recent capture and label it as such.
   Future<void> _loadLatestRmssd() async {
     try {
       final res = await ApiService.getRppgSessions();
-      debugPrint('>>> _loadLatestRmssd raw: $res');
       if (!ApiService.isSuccess(res)) return;
 
       final data = res['data'];
@@ -328,7 +337,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _loadToolsCompletion() async {
-    // Weekly (mFG) — done if assessed within the last 7 days.
     try {
       final res = await ApiService.getMfg();
       if (ApiService.isSuccess(res)) {
@@ -344,28 +352,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
     } catch (_) {}
 
-    // Daily (PHQ-4 + Sleep) — track each individually.
     try {
-      final res = await ApiService.getCheckinSummary(ApiService.todayIso);
-      final hist = await ApiService.getMoodHistory();
-      bool phq4 = false, sleep = false;
-      if (ApiService.isSuccess(res)) {
-        final d = (res['data'] as Map<String, dynamic>?) ?? {};
-        phq4  = d['phq4_item1'] != null;
-        sleep = d['sleep_quality'] != null || d['sleep_satisfaction'] != null;
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.now();
+      bool isToday(DateTime? d) =>
+          d != null && d.year == now.year && d.month == now.month && d.day == now.day;
+
+      // Local source of truth first — the Daily Tools screen persists the
+      // exact completion timestamp here, so the dashboard matches what the
+      // tools screen shows.
+      bool phq4  = isToday(DateTime.tryParse(prefs.getString('tool_done_phq4') ?? ''));
+      bool sleep = isToday(DateTime.tryParse(prefs.getString('tool_done_sleep') ?? ''));
+
+      if (!phq4 || !sleep) {
+        final res = await ApiService.getCheckinSummary(ApiService.todayIso);
+        if (ApiService.isSuccess(res)) {
+          final d = (res['data'] as Map<String, dynamic>?) ?? {};
+          phq4  = phq4  || d['phq4_item1'] != null;
+          sleep = sleep || d['sleep_quality'] != null || d['sleep_satisfaction'] != null;
+        }
       }
       if (!phq4 || !sleep) {
+        final hist = await ApiService.getMoodHistory();
         if (ApiService.isSuccess(hist)) {
           final data = hist['data'];
           final logs = data is Map && data['logs'] is List ? data['logs'] as List
               : (data is List ? data : []);
-          final today = DateTime.now();
           for (final e in logs) {
             if (e is! Map) continue;
             final entry = Map<String, dynamic>.from(e);
             final dateStr = entry['log_date'] ?? entry['logDate'];
             final d = dateStr is String ? DateTime.tryParse(dateStr) : null;
-            if (d != null && d.year == today.year && d.month == today.month && d.day == today.day) {
+            if (d != null && d.year == now.year && d.month == now.month && d.day == now.day) {
               phq4  = phq4  || entry['phq4_item1'] != null;
               sleep = sleep || entry['sleep_quality'] != null || entry['sleep_satisfaction'] != null;
             }
@@ -378,7 +396,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
     } catch (_) {}
 
-    // Continuous (Mood Check / Focus & Memory) — track each individually.
     try {
       final prefs = await SharedPreferences.getInstance();
       final moodTs  = prefs.getString('last_completed_at_mood');
@@ -396,6 +413,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (_) {}
   }
 
+  Future<void> _loadMoodCheckToday() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('mood_check_today');
+      if (raw == null) {
+        if (mounted) setState(() => _moodCheckValence = null);
+        return;
+      }
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final ts = DateTime.tryParse(data['timestamp'] as String? ?? '');
+      final now = DateTime.now();
+      final isToday = ts != null && ts.year == now.year
+          && ts.month == now.month && ts.day == now.day;
+      if (mounted) {
+        setState(() {
+          _moodCheckValence = isToday ? (data['valence'] as num?)?.toDouble() : null;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _moodCheckValence = null);
+    }
+  }
+
   Future<void> _openHrvCapture() async {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
@@ -409,10 +449,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  /// GET /predictions/comprehensive/ (falls back to /predictions/pcos/) —
-  /// feeds ONLY the top gauge card + per-disease mini-grid underneath it.
-  /// Does NOT feed the four live model panels (Symptom Intensity, Menstrual
-  /// Health, rPPG/HRV, Mood) — those are loaded independently below.
   Future<void> _loadComprehensivePrediction() async {
     setState(() { _loadingComprehensive = true; _comprehensiveError = null; });
     try {
@@ -434,7 +470,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final  pcosSpecific = (data['pcos_specific_score'] as num?)?.toDouble() ?? 0.0;
         if (finalScore == 0.0 && pcosSpecific > 0.0) finalScore = pcosSpecific;
 
-        // Try to extract last-updated timestamp from the response
         DateTime? lastUpdated;
         final createdAt = data['created_at'] as String? ?? data['updatedAt'] as String?;
         if (createdAt != null) lastUpdated = DateTime.tryParse(createdAt);
@@ -457,8 +492,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _clinicalRulesTriggered = rules.cast<String>();
           _comprehensiveLastUpdated = lastUpdated ?? DateTime.now();
         });
-        debugPrint('>>> Comprehensive perDisease keys: ${perDisease.keys.toList()}');
-        debugPrint('>>> Comprehensive perDisease values: ${perDisease.entries.map((e) => "${e.key}: ${e.value.runtimeType} = ${e.value}").toList()}');
       } else if (ApiService.isSuccess(pcosResult)) {
         final pcosData = (pcosResult['data'] as Map<String, dynamic>?) ?? {};
         setState(() {
@@ -490,8 +523,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _loadRppgPredictions(),
         _loadMoodPredictions(),
       ]);
-      // Merge Dysmenorrhea from symptom intensity into mood predictions
-      // so the Mood Analysis panel can show it
       if (_moodPredictions != null && _symptomIntensity != null) {
         if (!_moodPredictions!.containsKey('Dysmenorrhea')
             && _symptomIntensity!.containsKey('Dysmenorrhea')) {
@@ -502,10 +533,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     finally { if (mounted) setState(() => _loadingPredictions = false); }
   }
 
-  // GET /predictions/latest/ — the single, correct source for the
-  // "Symptom Intensity" panel. Each disease is a separate lowercase
-  // top-level key with a `score` field. A disease only renders if its key
-  // is actually present in the response.
   Future<void> _loadSymptomIntensity() async {
     try {
       final result = await ApiService.getLatestPrediction();
@@ -534,9 +561,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  // POST /menstrual/predict — sole source for "Menstrual Health".
-  // A 404/empty result (no cycles logged yet) leaves this null, which
-  // renders the panel's empty state rather than any fallback numbers.
   Future<void> _loadMenstrualPredictions() async {
     try {
       final result = await ApiService.runMenstrualPrediction();
@@ -553,11 +577,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  // POST /rppg/predict/metabolic-cardio + POST /rppg/predict/stress-reproductive
-  // — sole source for "rPPG/HRV". Per-disease `insufficient_trend_data`
-  // flags (documented in the sample response) drive the "X/30 days · No
-  // result yet" state, matching web exactly instead of showing a stale
-  // percentage.
   Future<void> _loadRppgPredictions() async {
     try {
       final results = await Future.wait([
@@ -610,11 +629,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  // POST /mood/predict/mental-health — sole source for "Mood Analysis".
-  // Only Anxiety / Depression / Chronic Stress are read, matching web
-  // exactly (PMDD already appears under Symptom Intensity and Menstrual
-  // Health — showing it a third time here was mobile-only and is removed).
-  // A 422 (insufficient data, <3 days logged) leaves this null.
   Future<void> _loadMoodPredictions() async {
     try {
       final result = await ApiService.predictMentalHealth();
@@ -634,6 +648,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
     } catch (_) {
       if (mounted) setState(() { _moodPredictions = null; _moodUnavailable = true; });
+    }
+  }
+
+  Future<void> _loadPassiveSensing() async {
+    try {
+      final res = await ApiService.getPassiveSensingSummary();
+      if (!mounted) return;
+      if (ApiService.isSuccess(res)) {
+        final data = res['data'] as Map<String, dynamic>?;
+        debugPrint('>>> _loadPassiveSensing regression: ${data?['regression']}');
+        setState(() => _passiveSensing = data);
+      } else {
+        debugPrint('>>> _loadPassiveSensing FAILED isSuccess check');
+      }
+    } catch (e, st) {
+      debugPrint('>>> _loadPassiveSensing error: $e\n$st');
     }
   }
 
@@ -716,22 +746,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       _loadTodaySummary(),
                       _loadLatestRmssd(),
                       _loadToolsCompletion(),
+                      _loadMoodCheckToday(),
+                      _loadPassiveSensing(),
                     ]);
                   },
                   child: SingleChildScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                    // ── WEB ORDER: Gauge → Downstream Health Conditions Risk Status
+                    // (categorized) → collapsible per-source breakdown → Data
+                    // Completeness + Check-in Streak → Quick Actions (plain
+                    // list) → Today's Summary.
                     child: Column(children: [
                       if (_missedYesterday) _missedBanner(),
+                      if (_todayStatusError != null) _todayStatusErrorBanner(),
 
                       _buildComprehensiveGaugeCard(),
+                      const SizedBox(height: 16),
+
+                      _buildDownstreamDiseasesCard(),
                       const SizedBox(height: 16),
 
                       Row(children: [
                         Expanded(child: _StatCard(
                             label: 'Data\nCompleteness',
                             value: '$_completeness%',
-                            sub:   _completeness < 100 ? 'incomplete' : 'All done!',
+                            sub:   _completeness < 100 ? 'incomplete' : 'All data complete ✓',
                             isCircle: true,
                             percent:  _completeness / 100)),
                         const SizedBox(width: 12),
@@ -741,216 +781,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             sub:   '',
                             streak: _streak)),
                       ]),
-                      const SizedBox(height: 20),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.wb_sunny_outlined,
-                          iconColor: Colors.orange,
-                          label: 'Morning Check-In',
-                          subtitle: _morningStatus == 'complete'
-                              ? 'Done'
-                              : 'Rate fatigue & pelvic pressure',
-                          done: _morningStatus == 'complete',
-                          onTap: () async {
-                            await Navigator.pushNamed(context, AppRoutes.morningCheckin);
-                            _loadTodayStatus();
-                            _loadComprehensivePrediction();
-                            _loadTodaySummary();
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.nightlight_round,
-                          iconColor: AppColors.primary,
-                          label: 'Evening Check-In',
-                          subtitle: _eveningStatus == 'complete'
-                              ? 'Done'
-                              : 'Rate breast soreness & acne',
-                          done: _eveningStatus == 'complete',
-                          onTap: () async {
-                            await Navigator.pushNamed(context, AppRoutes.eveningCheckin);
-                            _loadTodayStatus();
-                            _loadComprehensivePrediction();
-                            _loadTodaySummary();
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [
-                              const Color(0xFFE53E7A).withOpacity(0.08),
-                              AppColors.primary.withOpacity(0.06),
-                            ],
-                          ),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                              color: const Color(0xFFE53E7A).withOpacity(0.3)),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.sensors,
-                          iconColor: const Color(0xFFE53E7A),
-                          label: 'Measure rPPG HRV',
-                          subtitle: 'rPPG Passive Sensing (Capture Raw rPPG Signals — 18+ Physiological Metrics)',
-                          done: false,
-                          onTap: () =>
-                              Navigator.pushNamed(context, AppRoutes.sensor),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.favorite_border,
-                          iconColor: const Color(0xFFE53E7A),
-                          label: 'HRV Capture',
-                          subtitle: _latestRmssd != null
-                              ? 'Last RMSSD ${_latestRmssd!.toStringAsFixed(0)} ms'
-                              : 'Capture your heart rate variability',
-                          done: _latestRmssd != null &&
-                              _latestRmssdAt != null &&
-                              DateTime.now().difference(_latestRmssdAt!).inHours < 24,
-                          onTap: _openHrvCapture,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      if (_userSex != 'male') ...[
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceLight,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AppColors.cardBorder),
-                          ),
-                          child: ToolStatusRow(
-                            icon: Icons.calendar_today_outlined,
-                            iconColor: const Color(0xFF9C27B0),
-                            label: 'Period Tracking',
-                            subtitle: 'LengthofCycle · CLV · TotalMensesScore',
-                            done: false,
-                            onTap: () => Navigator.pushNamed(context, AppRoutes.periodLog),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.content_cut_outlined,
-                          iconColor: const Color(0xFF1565C0),
-                          label: 'Weekly Tools',
-                          subtitle: _mfgDone ? 'Done' : 'Hirsutism (mFG) score',
-                          done: _mfgDone,
-                          onTap: () async {
-                            await Navigator.pushNamed(context, AppRoutes.weeklyTools);
-                            _loadToolsCompletion();
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.checklist_rtl_outlined,
-                          iconColor: const Color(0xFFEF6C00),
-                          label: 'Daily Check-In',
-                          subtitle: (_phq4Done && _sleepDone) ? 'Done' : 'Mental Wellness · Sleep Quality',
-                          done: _phq4Done && _sleepDone,
-                          onTap: () async {
-                            await Navigator.pushNamed(context, AppRoutes.dailyTools);
-                            _loadToolsCompletion();
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.bolt_outlined,
-                          iconColor: const Color(0xFF7B5EA7),
-                          label: 'Daily Continuous Check-In',
-                          subtitle: (_moodDone && _focusDone) ? 'Done' : 'Hourly & 4-hourly tracking',
-                          done: _moodDone && _focusDone,
-                          onTap: () async {
-                            await Navigator.pushNamed(context, AppRoutes.continuousTools);
-                            _loadToolsCompletion();
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceLight,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.cardBorder),
-                        ),
-                        child: ToolStatusRow(
-                          icon: Icons.show_chart,
-                          iconColor: AppColors.riskLow,
-                          label: 'Risk Trends',
-                          subtitle: 'View your history',
-                          done: false,
-                          onTap: () => Navigator.pushNamed(context, AppRoutes.riskTrend),
-                        ),
-                      ),
                       const SizedBox(height: 24),
 
-                      _buildPredictionsPanel(),
+                      const Align(alignment: Alignment.centerLeft,
+                          child: Text('Quick Actions', style: AppTextStyles.sectionTitle)),
+                      const SizedBox(height: 12),
+                      _buildQuickActionsCard(context),
                       const SizedBox(height: 20),
 
                       const Align(alignment: Alignment.centerLeft,
@@ -964,6 +800,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         summary: _checkinSummary,
                         moodToday: _moodToday,
                         moodSeverity: _moodSeverity,
+                        moodCheckValence: _moodCheckValence,
                         latestRmssd: _latestRmssd,
                         latestRmssdAt: _latestRmssdAt,
                         moodPredictions: _moodPredictions,
@@ -985,7 +822,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ── comprehensive gauge card (unchanged from prior behavior) ──────────────
+  // ── gauge card ──────────────────────────────────────────────────────────
 
   Widget _buildComprehensiveGaugeCard() {
     if (_loadingComprehensive) {
@@ -1005,7 +842,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     final displayScore = _finalRiskScore.clamp(0.0, 1.0);
-    final pcosScore    = _pcosSpecificScore.clamp(0.0, 1.0);
     final tierColor    = _tierColor(_riskTier);
     final isPending    = _riskTier.toLowerCase() == 'pending' || displayScore == 0.0;
 
@@ -1017,32 +853,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
           border: Border.all(color: AppColors.cardBorder)),
       child: Column(children: [
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(_userSex == 'male' ? 'MAMH Risk Score' : 'PMOS Risk Score',
-              style: AppTextStyles.cardTitle.copyWith(fontSize: 15)),
-          Row(children: [
-            if (_dataCompletenessPct > 0)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                    color: AppColors.primary.withOpacity(0.08),
-                    borderRadius: BorderRadius.circular(20)),
-                child: Text('$_dataCompletenessPct% data',
-                    style: const TextStyle(fontSize: 10,
-                        color: AppColors.primary, fontWeight: FontWeight.w700)),
-              ),
-            const SizedBox(width: 6),
-            GestureDetector(
-              onTap: _loadComprehensivePrediction,
-              child: const Icon(Icons.refresh, size: 18, color: AppColors.textMedium),
+          Expanded(
+            child: Text(_riskScoreFullName,
+                style: AppTextStyles.cardTitle.copyWith(fontSize: 16),
+                maxLines: 2),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+                color: AppColors.surfaceLight,
+                borderRadius: BorderRadius.circular(20)),
+            child: Text(
+              isPending ? '—' : 'Updated ${_relativeTime(_comprehensiveLastUpdated)}',
+              style: const TextStyle(
+                  fontSize: 10,
+                  color: AppColors.textMedium,
+                  fontWeight: FontWeight.w700),
             ),
-          ]),
+          ),
         ]),
-        const SizedBox(height: 2),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Text(_riskScoreFullName,
-              style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
-        ),
 
         if (_comprehensiveError != null) ...[
           const SizedBox(height: 12),
@@ -1088,27 +917,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
         const SizedBox(height: 4),
 
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-          decoration: BoxDecoration(
-              color: tierColor.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(20)),
-          child: Text(
-            isPending
-                ? 'Complete check-ins to generate score'
-                : 'Risk Tier: $_riskTier',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                color: isPending ? AppColors.textMedium : tierColor),
-          ),
+        Text(
+          isPending ? 'Complete check-ins to generate score' : 'Risk Tier: $_riskTier',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+              color: isPending ? AppColors.textMedium : tierColor),
         ),
-
-        if (!isPending && _comprehensiveLastUpdated != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            'Last updated: ${_relativeTime(_comprehensiveLastUpdated)}',
-            style: const TextStyle(fontSize: 11, color: AppColors.textLight),
-          ),
-        ],
 
         if (!isPending && _riskInterpretation(_riskTier).isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -1120,30 +933,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               style: const TextStyle(fontSize: 11.5, color: AppColors.textMedium, height: 1.4),
             ),
           ),
-        ],
-
-        if (!isPending && pcosScore > 0) ...[
-          const SizedBox(height: 10),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              decoration: BoxDecoration(
-                  color: _tierColor(_pcosSpecificRiskTier(pcosScore)).withOpacity(0.10),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                      color: _tierColor(_pcosSpecificRiskTier(pcosScore)).withOpacity(0.3))),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.circle, size: 8, color: AppColors.primary),
-                const SizedBox(width: 6),
-                Text(
-                  '${_userSex == 'male' ? 'MAMH' : 'PMOS'}-specific: ${pcosScore.toStringAsFixed(2)} / 1.00  '
-                  '(${_pcosSpecificRiskTier(pcosScore)})',
-                  style: const TextStyle(fontSize: 11,
-                      color: AppColors.textMedium, fontWeight: FontWeight.w600),
-                ),
-              ]),
-            ),
-          ]),
         ],
 
         if (_clinicalRulesTriggered.isNotEmpty) ...[
@@ -1169,265 +958,551 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ]),
           ),
         ],
-
-        if (_perDiseaseScores.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: AppColors.cardBorder),
-          const SizedBox(height: 12),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text('Per-Disease Breakdown',
-                style: AppTextStyles.smallText.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textMedium,
-                    letterSpacing: 0.5)),
-            GestureDetector(
-              onTap: () => Navigator.pushNamed(context, AppRoutes.riskScore),
-              child: Text('Full analysis →',
-                  style: AppTextStyles.smallText.copyWith(
-                      color: AppColors.primary, fontWeight: FontWeight.w700)),
-            ),
-          ]),
-          const SizedBox(height: 8),
-          _buildPerDiseaseGrid(),
-        ],
       ]),
     );
   }
 
-  String _pcosSpecificRiskTier(double score) {
-    if (score < 0.25) return 'Low';
-    if (score < 0.50) return 'Moderate';
-    if (score < 0.75) return 'High';
-    return 'Critical';
-  }
-
-  Widget _buildPerDiseaseGrid() {
-    final entries = _perDiseaseScores.entries.toList();
-    final rows    = <Widget>[];
-    for (int i = 0; i < entries.length; i += 3) {
-      final chunk = entries.sublist(i, math.min(i + 3, entries.length));
-      rows.add(Row(children: [
-        for (int j = 0; j < chunk.length; j++) ...[
-          Expanded(child: _DiseaseMiniCell(
-              label: chunk[j].key, score: chunk[j].value)),
-          if (j < chunk.length - 1) const SizedBox(width: 6),
-        ],
-        for (int k = chunk.length; k < 3; k++) ...[
-          const SizedBox(width: 6),
-          const Expanded(child: SizedBox()),
-        ],
-      ]));
-      if (i + 3 < entries.length) rows.add(const SizedBox(height: 6));
-    }
-    return Column(children: rows);
-  }
-
-  // ── per-model predictions panel ───────────────────────────────────────────
-
-  Widget _buildPredictionsPanel() {
-    final anyLoading = _loadingPredictions &&
-        _symptomIntensity == null && _menstrualPredictions == null &&
-        _rppgMetabolic == null && _rppgStress == null && _moodPredictions == null;
+  // ── Downstream Health Conditions Risk Status — categorized unified scores ──────
+  //
+  // Matches the web card exactly: one card, "Downstream Health Conditions Risk Status" header, then MENTAL HEALTH / METABOLIC HEALTH /
+  // CARDIOVASCULAR & NEUROLOGICAL HEALTH / REPRODUCTIVE HEALTH sections,
+  // each a grid of colored left-border cards with a severity badge, percent
+  // and progress bar — sourced from the same per-disease comprehensive
+  // scores as web's unified_disease_scores. Below the four sections sits the
+  // "Click to check Downstream Health Conditions Breakdown" toggle that reveals the
+  // per-source (Symptom Intensity / Menstrual Health / rPPG-HRV / Mood
+  // Analysis) numbers web shows underneath.
+  Widget _buildDownstreamDiseasesCard() {
+    final categories = _diseaseCategoriesFromComprehensive();
+    final anyData = _perDiseaseScores.isNotEmpty;
 
     return Container(
       width: double.infinity,
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
           color: AppColors.surfaceWhite,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppColors.cardBorder)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          child: Row(children: [
-            const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text('Downstream Disease Risk Prediction',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
-                      color: AppColors.textDark)),
-            ),
-            if (_loadingPredictions)
-              const SizedBox(width: 16, height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-            else
-              GestureDetector(
-                onTap: _loadAllPredictions,
-                child: const Icon(Icons.refresh, size: 18, color: AppColors.textMedium),
-              ),
-          ]),
-        ),
-        const SizedBox(height: 4),
-        const Divider(height: 20, indent: 16, endIndent: 16),
+        Row(children: [
+          const Icon(Icons.error_outline, color: AppColors.primary, size: 20),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('Downstream Health Conditions Risk Status',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800,
+                    color: AppColors.textDark)),
+          ),
+        ]),
+        const SizedBox(height: 14),
 
-        if (anyLoading)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
-            child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
-          )
-        else ...[
-          _PredictionSection(
-            icon: '📝', label: 'Symptom Intensity',
-            subtitle: 'From check-in symptom data',
-            data: _symptomIntensityData(),
-            loading: _loadingPredictions && _symptomIntensity == null,
-            emptyMessage: 'Complete daily check-ins to see symptom risk scores.',
-          ),
-          if (_userSex != 'male') ...[
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            _PredictionSection(
-              icon: '🩺', label: 'Menstrual Health',
-              subtitle: 'From period cycle logs',
-              data: _menstrualData(),
-              loading: _loadingPredictions && _menstrualPredictions == null,
-              emptyMessage: 'Log at least 1 period cycle to see menstrual risk scores.',
+        if (!anyData)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+            decoration: BoxDecoration(
+                color: AppColors.surfaceLight,
+                borderRadius: BorderRadius.circular(10)),
+            child: const Text(
+              'Complete more check-ins to unlock your health conditions risk breakdown.',
+              style: AppTextStyles.smallText, textAlign: TextAlign.center,
             ),
+          )
+        else
+          for (final cat in categories.entries) ...[
+            if (cat.value.isNotEmpty) ...[
+              Text(cat.key,
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800,
+                      color: AppColors.textMedium, letterSpacing: 0.6)),
+              const SizedBox(height: 8),
+              _diseaseCardGrid(cat.value),
+              const SizedBox(height: 16),
+            ],
           ],
-          const Divider(height: 1, indent: 16, endIndent: 16),
-          _PredictionSection(
-            icon: '📷', label: 'rPPG/HRV',
-            subtitle: 'From HRV capture',
-            data: _rppgData(),
-            loading: _loadingPredictions &&
-                _rppgMetabolic == null && _rppgStress == null &&
-                !_rppgMetabolicUnavailable && !_rppgStressUnavailable,
-            emptyMessage:
-                'Complete an HRV capture during check-in to see rPPG predictions.',
+
+        // Toggle → per-source breakdown (Symptom Intensity / Menstrual
+        // Health / rPPG-HRV / Mood Analysis), matching web's "Click to check
+        // Downstream Health Conditions Breakdown" expander.
+        GestureDetector(
+          onTap: () => setState(() => _breakdownExpanded = !_breakdownExpanded),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+            decoration: BoxDecoration(
+                color: AppColors.primary,
+                borderRadius: BorderRadius.circular(30)),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(_breakdownExpanded ? Icons.expand_less : Icons.expand_more,
+                  color: Colors.white, size: 18),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  _breakdownExpanded
+                      ? 'Hide Downstream Health Conditions Breakdown'
+                      : 'Click to check Downstream Health Conditions Breakdown',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700,
+                      fontSize: 13.5),
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 2,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(Icons.info_outline, color: Colors.white70, size: 14),
+            ]),
           ),
-          const Divider(height: 1, indent: 16, endIndent: 16),
-          _PredictionSection(
-            icon: '🧠', label: 'Mood Analysis',
-            subtitle: 'From PHQ-4 & affect logs',
-            data: _moodData(),
-            loading: _loadingPredictions && _moodPredictions == null && !_moodUnavailable,
-            emptyMessage: 'Log mood data for 3+ days to unlock mood predictions.',
-          ),
+        ),
+
+        if (_breakdownExpanded) ...[
+          const SizedBox(height: 16),
+          _buildSourceBreakdown(),
         ],
-        const SizedBox(height: 4),
       ]),
     );
   }
 
-  // ── data extractors — each reads from exactly one live source, and only
-  //    emits a row when that source actually contains the disease. Nothing
-  //    is ever defaulted to 0 or filled in from a different model. ─────────
+  /// Buckets the comprehensive per-disease unified scores into the same
+  /// four category headers web uses. Only health conditions this app actually has a
+  /// unified score for are shown — nothing is invented. The rPPG wellness
+  /// domains (Sleep Quality / Focus & Memory / Mental Wellness / Mood
+  /// Check) are part of the web's MENTAL HEALTH group, so when the latest
+  /// passive-sensing regression has them they are included too.
+  Map<String, List<MapEntry<String, double>>> _diseaseCategoriesFromComprehensive() {
+    List<MapEntry<String, double>> pick(List<String> keys) => keys
+        .where((k) => _perDiseaseScores.containsKey(k))
+        .map((k) => MapEntry(k, _perDiseaseScores[k]!))
+        .toList();
 
-  List<_PredRow> _symptomIntensityData() {
-    final source = _symptomIntensity;
-    if (source == null) return [];
-    final order = ['Infertility', 'Dysmenorrhea', 'PMDD', 'Endometrial', 'T2D', 'CVD'];
-    final rows = <_PredRow>[];
-    for (final label in order) {
-      final val = source[label];
-      if (val is Map && val['score'] != null) {
-        rows.add(_PredRow(label: label, pct: _toPct(val['score'])));
+    List<MapEntry<String, double>> wellness() {
+      final regression = (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
+      final out = <MapEntry<String, double>>[];
+      for (final k in _rppgV8DomainOrder.where(_rppgV8WellnessDomains.contains)) {
+        final v = regression[k];
+        if (v is! Map) continue;
+        double? raw;
+        final ensemble = v['ensemble'];
+        if (ensemble is num) raw = ensemble.toDouble();
+        final preds = v['predictions'];
+        if (raw == null && preds is Map && preds.isNotEmpty) {
+          final first = preds.values.first;
+          if (first is num) raw = first.toDouble();
+        }
+        if (raw == null) continue;
+        out.add(MapEntry(k, (raw / 100).clamp(0.0, 1.0)));
       }
-    }
-    return rows;
-  }
-
-  List<_PredRow> _menstrualData() {
-    final source = _menstrualPredictions;
-    if (source == null) return [];
-    final order = ['Infertility', 'Dysmenorrhea', 'PMDD', 'Endometrial', 'T2D', 'CVD'];
-    final rows = <_PredRow>[];
-    for (final label in order) {
-      final val = source[label];
-      if (val is Map && val['risk_score'] != null) {
-        rows.add(_PredRow(label: label, pct: _toPct(val['risk_score'])));
-      }
-    }
-    return rows;
-  }
-
-  // FIXED: previously any disease whose entry was present but had neither
-  // insufficient_trend_data==true NOR a non-null risk_score (e.g. a
-  // reliability_warning-only entry, or a key genuinely missing from one of
-  // the two rPPG endpoints) was silently dropped — this is how Type 2
-  // Diabetes disappeared from the panel. addRow() below now always renders
-  // *something* for every key that is actually present in the response,
-  // instead of requiring one of exactly two shapes to match.
-  List<_PredRow> _rppgData() {
-    final rows = <_PredRow>[];
-
-    void addRow(Map<String, dynamic>? source, String key, String label,
-        int? sessionCount, int requiredDays) {
-      final val = source?[key];
-      if (val is! Map) return; // key genuinely absent from this response
-      final insufficient = val['insufficient_trend_data'] == true;
-      final score = val['risk_score'];
-      if (!insufficient && score != null) {
-        rows.add(_PredRow(label: label, pct: _toPct(score)));
-      } else if (insufficient) {
-        rows.add(_PredRow(
-          label: label, pct: 0,
-          displayText: '${sessionCount ?? 0}/$requiredDays days · No result yet',
-        ));
-      } else {
-        rows.add(_PredRow(
-          label: label, pct: 0,
-          displayText: (val['reliability_warning'] as String?) ?? 'No result yet',
-        ));
-      }
+      return out;
     }
 
-    if (_rppgMetabolic != null) {
-      addRow(_rppgMetabolic, 'CVD', 'Cardiovascular Disease',
-          _rppgMetabolicSessionCount, _kMetabolicCardioRequiredDays);
-      addRow(_rppgMetabolic, 'T2D', 'Type 2 Diabetes',
-          _rppgMetabolicSessionCount, _kMetabolicCardioRequiredDays);
-      addRow(_rppgMetabolic, 'HeartFailure', 'Heart Failure',
-          _rppgMetabolicSessionCount, _kMetabolicCardioRequiredDays);
-      addRow(_rppgMetabolic, 'Metabolic', 'Metabolic Syndrome',
-          _rppgMetabolicSessionCount, _kMetabolicCardioRequiredDays);
-    } else if (_rppgMetabolicUnavailable) {
-      rows.add(const _PredRow(
-        label: 'Cardiovascular Disease', pct: 0,
-        displayText: 'Not enough HRV sessions yet',
-      ));
-      rows.add(const _PredRow(
-        label: 'Type 2 Diabetes', pct: 0,
-        displayText: 'Not enough HRV sessions yet',
-      ));
-    }
-
-    if (_rppgStress != null) {
-      addRow(_rppgStress, 'Stress', 'Stress',
-          _rppgStressSessionCount, _kStressReproductiveRequiredDays);
-      addRow(_rppgStress, 'Infertility', 'Infertility',
-          _rppgStressSessionCount, _kStressReproductiveRequiredDays);
-    }
-
-    return rows;
-  }
-
-  List<_PredRow> _moodData() {
-    final source = _moodPredictions;
-    if (source == null) return [];
-    final order = {
-      'Anxiety': 'Anxiety',
-      'Depression': 'Depress.',
-      'ChronicStress': 'ChroStress',
-      'Dysmenorrhea': 'Dysmenorrhea',
+    return {
+      'MENTAL HEALTH': _userSex == 'male' ? [...wellness(), ...pick(['ChronicStress'])] : [...wellness(), ...pick(['ChronicStress', 'PMDD'])],
+      'METABOLIC HEALTH': pick(['T2D', 'Metabolic']),
+      'CARDIOVASCULAR & NEUROLOGICAL HEALTH': pick(['CVD', 'Stroke', 'HeartFailure']),
+      'REPRODUCTIVE HEALTH': _userSex == 'male' ? <String>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
     };
-    final rows = <_PredRow>[];
-    for (final e in order.entries) {
-      final val = source[e.key];
-      if (val is Map && val['risk_score'] != null) {
-        rows.add(_PredRow(label: e.value, pct: _toPct(val['risk_score'])));
-      }
-    }
-    return rows;
   }
 
-  int _toPct(dynamic val) {
-    double score = 0;
-    if (val is num) { score = val.toDouble(); }
-    else if (val is Map) {
-      final s = val['risk_score'] ?? val['score'];
-      score = (s as num?)?.toDouble() ?? 0.0;
+  static const Map<String, String> _diseaseDisplayNames = {
+    'ChronicStress': 'Chronic Stress',
+    'PMDD': 'PMDD',
+    'T2D': 'Type 2 Diabetes',
+    'Metabolic': 'Metabolic Syndrome',
+    'CVD': 'Cardiovascular Disease',
+    'Stroke': 'Stroke',
+    'HeartFailure': 'Heart Failure',
+    'Infertility': 'Infertility',
+    'Endometrial': 'Endometrial Cancer',
+    'Dysmenorrhea': 'Dysmenorrhea',
+    'Sleep_Quality': 'Sleep Quality',
+    'Focus_Memory': 'Focus & Memory',
+    'Mental_Wellness': 'Mental Wellness',
+    'Mood_Score': 'Mood Check',
+  };
+
+  // ── rPPG V8 "regression" domain rendering — matches the web dashboard's
+  // "rPPG / HRV Passive Sensing" card exactly. CONFIRMED against a real
+  // POST /rppg-v8/predict response: there is NO "risk" key in the payload
+  // (data keys are: regression, mood_check, feature_vector, nSessions).
+  // All 10 web card values come straight out of `regression[key].ensemble`,
+  // already on a 0-100 scale — verified value-for-value against the web
+  // screenshots (e.g. Mood_Score ensemble 72.84 == "Mood Check 72.84%").
+  static const List<String> _rppgV8DomainOrder = [
+    'Mood_Score', 'Infertility_Reproductive_Risk',
+    'Focus_Memory', 'Heart_Failure_Alert_Score',
+    'Sleep_Quality', 'Chronic_Stress_Severity',
+    'Mental_Wellness', 'T2D_Metabolic_Risk_Index',
+    'Metabolic_Syndrome_Risk', 'Cardiovascular_Risk_Score',
+  ];
+
+  static const Set<String> _rppgV8WellnessDomains = {
+    'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
+  };
+
+  static const Map<String, String> _rppgV8DisplayNames = {
+    'Mood_Score': 'Mood Check',
+    'Focus_Memory': 'Focus & Memory',
+    'Sleep_Quality': 'Sleep Quality',
+    'Mental_Wellness': 'Mental Wellness',
+    'Infertility_Reproductive_Risk': 'Infertility',
+    'Heart_Failure_Alert_Score': 'Heart Failure',
+    'Chronic_Stress_Severity': 'Chronic Stress',
+    'T2D_Metabolic_Risk_Index': 'Type 2 Diabetes',
+    'Metabolic_Syndrome_Risk': 'Metabolic Syndrome',
+    'Cardiovascular_Risk_Score': 'Cardiovascular Disease',
+  };
+
+  // Wellness-domain scores are "the higher the better" (Mood/Focus/Sleep/
+  // Mental Wellness), so they need their own label scale distinct from the
+  // disease-severity scale (Minimal/Mild/Moderate/Severe/Extreme) used for
+  // the other 6 domains.
+  static String _wellnessLabel(double score) {
+    if (score >= 80) return 'Excellent';
+    if (score >= 60) return 'Good';
+    if (score >= 40) return 'Fair';
+    if (score >= 20) return 'Low';
+    return 'Poor';
+  }
+
+  // 4 cards per row (was 3) — matches the web layout. Any partial trailing
+  // row is padded out with empty Expanded slots so the last row's cards
+  // stay the same width as a full row instead of stretching wider.
+  Widget _diseaseCardGrid(List<MapEntry<String, double>> entries) {
+    final rows = <Widget>[];
+    for (int i = 0; i < entries.length; i += 4) {
+      final chunk = entries.sublist(i, math.min(i + 4, entries.length));
+      rows.add(IntrinsicHeight(
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int j = 0; j < chunk.length; j++) ...[
+            Expanded(child: _DiseaseScoreCard(
+                label: _diseaseDisplayNames[chunk[j].key] ?? chunk[j].key,
+                score: chunk[j].value,
+                wellness: _rppgV8WellnessDomains.contains(chunk[j].key))),
+            if (j < chunk.length - 1) const SizedBox(width: 6),
+          ],
+          for (int k = chunk.length; k < 4; k++) ...[
+            const SizedBox(width: 6),
+            const Expanded(child: SizedBox()),
+          ],
+        ]),
+      ));
+      if (i + 4 < entries.length) rows.add(const SizedBox(height: 8));
     }
-    if (score > 1.0) return score.round().clamp(0, 100);
-    return (score * 100).round().clamp(0, 100);
+    return Column(children: rows);
+  }
+
+  // ── per-source breakdown (Symptom Intensity / Menstrual Health / rPPG /
+  // Mood Analysis) — the same live data the old panel used, now styled as
+  // plain percentage cards (no bars) grouped under source headers, matching
+  // web's expanded "Downstream Health Conditions Breakdown" section.
+  // The rPPG / HRV Passive Sensing block renders the latest V8 session
+  // metrics (flat key → percentage map) straight from getPassiveSensingSummary().
+  Widget _passiveSensingSection() {
+    final regressionMap = (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
+    final nSessions = _passiveSensing?['nSessions'] as int? ?? 0;
+
+    // Only render domains the backend actually scored — nothing invented.
+    final available = _rppgV8DomainOrder.where((k) {
+      final v = regressionMap[k];
+      return v is Map && (v['ensemble'] != null || v['predictions'] != null);
+    }).toList();
+    if (available.isEmpty) return const SizedBox.shrink();
+
+    const wellnessColor = Color(0xFF3A7BD5);
+    const diseaseColor  = Color(0xFFB8860B);
+
+    double? valueFor(Map m) {
+      final ensemble = m['ensemble'];
+      if (ensemble is num) return ensemble.toDouble();
+      final preds = m['predictions'];
+      if (preds is Map && preds.isNotEmpty) {
+        final first = preds.values.first;
+        if (first is num) return first.toDouble();
+      }
+      return null;
+    }
+
+    Widget cell(String key) {
+      final m = regressionMap[key] as Map;
+      final score = valueFor(m) ?? 0.0;
+      // Keep the backend's precision instead of rounding — matches the
+      // web card exactly (e.g. "72.84%", not "73%").
+      final pctText = score.clamp(0, 100).toStringAsFixed(2);
+      final isWellness = _rppgV8WellnessDomains.contains(key);
+      final label = isWellness
+          ? _wellnessLabel(score)
+          : ApiService.getSeverityLevel((score / 100).clamp(0.0, 1.0));
+      final color = isWellness ? wellnessColor : diseaseColor;
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+          decoration: BoxDecoration(
+              color: color.withOpacity(isWellness ? 0.08 : 0.10),
+              borderRadius: BorderRadius.circular(10)),
+          child: Column(children: [
+            Text(_rppgV8DisplayNames[key] ?? key,
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600,
+                    color: AppColors.textDark),
+                textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 6),
+            Text('$pctText%',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+            const SizedBox(height: 2),
+            Text(label,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+          ]),
+        ),
+      );
+    }
+
+    final rows = <Widget>[];
+    for (int i = 0; i < available.length; i += 2) {
+      final a = available[i];
+      final b = i + 1 < available.length ? available[i + 1] : null;
+      rows.add(Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        cell(a),
+        const SizedBox(width: 8),
+        if (b != null) cell(b) else const Expanded(child: SizedBox()),
+      ]));
+      if (i + 2 < available.length) rows.add(const SizedBox(height: 8));
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.camera_alt_outlined, size: 16, color: Color(0xFF3A7BD5)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('rPPG / HRV Passive Sensing',
+                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800,
+                    color: AppColors.textDark),
+                maxLines: 2, overflow: TextOverflow.ellipsis),
+          ),
+          const SizedBox(width: 8),
+          Text('$nSessions sessions',
+              style: const TextStyle(fontSize: 11.5, color: AppColors.primary,
+                  fontWeight: FontWeight.w600)),
+        ]),
+        const SizedBox(height: 10),
+        ...rows,
+      ]),
+    );
+  }
+
+  Widget _buildSourceBreakdown() {
+    if (_loadingPredictions &&
+        _symptomIntensity == null && _menstrualPredictions == null &&
+        _rppgMetabolic == null && _rppgStress == null && _moodPredictions == null) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+      );
+    }
+
+    Widget section(String title, IconData icon, Color color, Map<String, dynamic>? source,
+        {String scoreKey = 'score'}) {
+      if (source == null || source.isEmpty) return const SizedBox.shrink();
+      final entries = source.entries.where((e) => e.value is Map).toList();
+      if (entries.isEmpty) return const SizedBox.shrink();
+
+      final rows = <Widget>[];
+      for (int i = 0; i < entries.length; i += 2) {
+        final a = entries[i];
+        final b = i + 1 < entries.length ? entries[i + 1] : null;
+        Widget cell(MapEntry<String, dynamic> e) {
+          final m = e.value as Map;
+          final raw = (m[scoreKey] ?? m['risk_score'] ?? m['score']);
+          final score = (raw is num) ? raw.toDouble() : 0.0;
+          final pct = score > 1 ? score.round().clamp(0, 100) : (score * 100).round().clamp(0, 100);
+          return Expanded(
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+              decoration: BoxDecoration(
+                  color: color.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(10)),
+              child: Column(children: [
+                Text(_diseaseDisplayNames[e.key] ?? e.key,
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600,
+                        color: AppColors.textDark),
+                    textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 6),
+                Text('$pct%',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+              ]),
+            ),
+          );
+        }
+        rows.add(Row(children: [
+          cell(a),
+          const SizedBox(width: 8),
+          if (b != null) cell(b) else const Expanded(child: SizedBox()),
+        ]));
+        if (i + 2 < entries.length) rows.add(const SizedBox(height: 8));
+      }
+
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(title,
+                  style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800,
+                      color: AppColors.textDark),
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+            ),
+          ]),
+          const SizedBox(height: 10),
+          ...rows,
+        ]),
+      );
+    }
+
+    final children = <Widget>[
+      _passiveSensingSection(),
+      section('Symptom Intensity', Icons.assignment_turned_in_outlined,
+          const Color(0xFF2E8B7A), _symptomIntensity),
+      section('Menstrual Health', Icons.favorite_outline,
+          const Color(0xFF7B5EA7), _menstrualPredictions, scoreKey: 'risk_score'),
+      section('rPPG / Heart Rate Variability — Metabolic & Cardio', Icons.camera_alt_outlined,
+          const Color(0xFF3A7BD5), _rppgMetabolic, scoreKey: 'risk_score'),
+      section('rPPG / Heart Rate Variability — Stress & Reproductive', Icons.camera_alt_outlined,
+          const Color(0xFF3A7BD5), _rppgStress, scoreKey: 'risk_score'),
+      section('Mood Analysis', Icons.psychology_alt_outlined,
+          const Color(0xFF9C6ADE), _moodPredictions, scoreKey: 'risk_score'),
+    ];
+    final visible = children.where((w) => w is! SizedBox).toList();
+
+    if (visible.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceLight, borderRadius: BorderRadius.circular(10)),
+        child: const Text(
+          'No source data yet. Complete check-ins, log a cycle, or capture HRV to see the breakdown.',
+          style: AppTextStyles.smallText, textAlign: TextAlign.center,
+        ),
+      );
+    }
+    return Column(children: children);
+  }
+
+  // ── quick actions — plain list card matching web exactly ──────────────────
+
+  Widget _buildQuickActionsCard(BuildContext context) {
+    final rows = <Widget>[
+      _QuickActionRow(
+        icon: Icons.wb_sunny_outlined,
+        iconColor: AppColors.riskLow,
+        title: _morningStatus == 'complete' ? 'Morning done ✓' : 'Morning Check-In',
+        subtitle: _morningStatus == 'complete'
+            ? 'See you this evening'
+            : 'Rate fatigue & pelvic pressure',
+        highlighted: _morningStatus == 'complete',
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.morningCheckin);
+          _loadTodayStatus();
+          _loadComprehensivePrediction();
+          _loadTodaySummary();
+        },
+      ),
+      if (_eveningStatus != 'complete')
+        _QuickActionRow(
+          icon: Icons.nightlight_round,
+          iconColor: AppColors.primary,
+          title: 'Evening Check-In',
+          subtitle: 'Rate breast soreness & acne',
+          onTap: () async {
+            await Navigator.pushNamed(context, AppRoutes.eveningCheckin);
+            _loadTodayStatus();
+            _loadComprehensivePrediction();
+            _loadTodaySummary();
+          },
+        ),
+      if (_userSex != 'male')
+        _QuickActionRow(
+          icon: Icons.calendar_today_outlined,
+          iconColor: const Color(0xFF1565C0),
+          title: 'Period Tracking',
+          subtitle: 'Cycle Length · CLV · No irregularity detected',
+          onTap: () => Navigator.pushNamed(context, AppRoutes.periodLog),
+        ),
+      _QuickActionRow(
+        icon: Icons.bolt_outlined,
+        iconColor: const Color(0xFF7B5EA7),
+        title: 'Daily Continuous check-in',
+        subtitle: _moodDone && _focusDone
+            ? 'All continuous check-ins done'
+            : 'Hourly tracking & 4-hourly tracking',
+        done: _moodDone && _focusDone,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.continuousTools);
+          _loadToolsCompletion();
+          _loadMoodCheckToday();
+        },
+      ),
+      _QuickActionRow(
+        icon: Icons.build_outlined,
+        iconColor: const Color(0xFF1565C0),
+        title: 'Daily Tools check-in',
+        subtitle: _phq4Done && _sleepDone
+            ? 'All daily tools done for today'
+            : 'Mood, sleep, focus and mental wellness',
+        done: _phq4Done && _sleepDone,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.dailyTools);
+          _loadToolsCompletion();
+        },
+      ),
+      _QuickActionRow(
+        icon: Icons.assignment_turned_in_outlined,
+        iconColor: const Color(0xFF2E8B7A),
+        title: _userSex == 'male' ? 'Androgenic Hair Pattern' : 'Weekly Tools',
+        subtitle: _userSex == 'male'
+            ? (_mfgDone ? 'Androgenic hair pattern done for this week' : 'Track hair pattern & PHQ-4 due')
+            : (_mfgDone ? 'mFG done for this week' : 'mFG & PHQ-4 due'),
+        done: _mfgDone,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.weeklyTools);
+          _loadToolsCompletion();
+        },
+      ),
+      _QuickActionRow(
+        icon: Icons.show_chart,
+        iconColor: const Color(0xFF2E8B7A),
+        title: 'Measure rPPG HRV',
+        subtitle: 'rPPG Passive Sensing (Capture Raw rPPG Signals — More than 18 physiological metrics)',
+        onTap: () => Navigator.pushNamed(context, AppRoutes.sensor),
+      ),
+      _QuickActionRow(
+        icon: Icons.camera_alt_outlined,
+        iconColor: const Color(0xFF3A7BD5),
+        title: 'Measure HRV',
+        subtitle: 'Capture heart rate variability',
+        onTap: _openHrvCapture,
+      ),
+      _QuickActionRow(
+        icon: Icons.bar_chart_outlined,
+        iconColor: const Color(0xFF3A7BD5),
+        title: 'Risk Trends',
+        subtitle: 'View your history',
+        onTap: () => Navigator.pushNamed(context, AppRoutes.riskTrend),
+      ),
+    ];
+
+    return Column(children: [
+      for (var i = 0; i < rows.length; i++) ...[
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+              color: AppColors.surfaceWhite,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.cardBorder)),
+          clipBehavior: Clip.antiAlias,
+          child: rows[i],
+        ),
+        if (i < rows.length - 1) const SizedBox(height: 10),
+      ],
+    ]);
   }
 
   // ── misc widgets ──────────────────────────────────────────────────────────
@@ -1450,6 +1525,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ]),
       );
 
+  // FIX: new banner — surfaces the case where _loadTodayStatus threw
+  // (typically the Render cold-start TLS handshake errors) instead of
+  // leaving completeness/streak silently stuck with no explanation.
+  Widget _todayStatusErrorBanner() => Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+            color: AppColors.riskHigh.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.riskHigh.withOpacity(0.3))),
+        child: Row(children: [
+          const Icon(Icons.wifi_off_outlined, size: 16, color: AppColors.riskHigh),
+          const SizedBox(width: 8),
+          Expanded(child: Text(
+            _todayStatusError!,
+            style: const TextStyle(fontSize: 13, color: AppColors.riskHigh),
+          )),
+          TextButton(
+            onPressed: _loadTodayStatus,
+            style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            child: const Text('Retry',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+                    color: AppColors.riskHigh)),
+          ),
+        ]),
+      );
+
   Widget _buildBottomNav(BuildContext context) => SafeArea(
         top: false,
         child: Container(
@@ -1464,6 +1570,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _NavItem(icon: Icons.chat_outlined, label: 'Messages',
                 onTap: () => Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const ConversationsListScreen()))),
+            _NavItem(icon: Icons.bar_chart_outlined, label: 'Results',
+                onTap: () => Navigator.pushNamed(context, AppRoutes.riskScore)),
             _NavItem(icon: Icons.person_outline, label: 'Profile',
                 onTap: () => Navigator.pushNamed(context, AppRoutes.profile)),
           ]),
@@ -1471,45 +1579,88 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
 }
 
-// ─── Per-disease mini cell (gauge card's grid — unchanged) ────────────────────
+// ─── Disease score card (left-color-border + badge + % + bar) ─────────────────
+// Sized to fit 4-across without overflow: tighter padding, smaller fonts,
+// badge wrapped in FittedBox, and the progress bar moved below the percent
+// instead of sitting beside it.
 
-class _DiseaseMiniCell extends StatelessWidget {
+class _DiseaseScoreCard extends StatelessWidget {
   final String label;
   final double score;
-  const _DiseaseMiniCell({required this.label, required this.score});
+  final bool wellness;
+  const _DiseaseScoreCard(
+      {required this.label, required this.score, this.wellness = false});
+
+  String get _severity {
+    if (wellness) {
+      if (score >= 0.80) return 'Excellent';
+      if (score >= 0.60) return 'Good';
+      if (score >= 0.40) return 'Fair';
+      if (score >= 0.20) return 'Low';
+      return 'Poor';
+    }
+    if (score < 0.20) return 'Minimal';
+    if (score < 0.40) return 'Mild';
+    if (score < 0.60) return 'Moderate';
+    if (score < 0.80) return 'Severe';
+    return 'Extreme';
+  }
 
   Color get _color {
-    if (score < 0.25) return AppColors.riskLow;
-    if (score < 0.50) return AppColors.warningAmber;
-    if (score < 0.75) return AppColors.riskHigh;
-    return AppColors.riskCritical;
+    if (wellness) {
+      switch (_severity) {
+        case 'Excellent': return AppColors.riskLow;
+        case 'Good':     return const Color(0xFF3A7BD5);
+        case 'Fair':     return AppColors.warningAmber;
+        case 'Low':      return const Color(0xFFE85A2A);
+        default:         return AppColors.riskCritical;
+      }
+    }
+    switch (_severity) {
+      case 'Minimal':  return AppColors.riskLow;
+      case 'Mild':     return const Color(0xFF3A7BD5);
+      case 'Moderate': return AppColors.warningAmber;
+      case 'Severe':   return AppColors.riskHigh;
+      default:         return AppColors.riskCritical;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final pct = (score * 100).round();
+    final pct = (score * 100).round().clamp(0, 100);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       decoration: BoxDecoration(
-          color: _color.withOpacity(0.09),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: _color.withOpacity(0.25))),
-      child: Column(children: [
+        color: _color.withOpacity(0.07),
+        borderRadius: BorderRadius.circular(10),
+        border: Border(left: BorderSide(color: _color, width: 3)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(label,
-            style: const TextStyle(fontSize: 10, color: AppColors.textDark,
-                fontWeight: FontWeight.w700),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis),
-        const SizedBox(height: 3),
-        Text('$pct%',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: _color)),
+            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700,
+                color: AppColors.textDark),
+            maxLines: 2, overflow: TextOverflow.ellipsis),
         const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+                color: _color.withOpacity(0.18), borderRadius: BorderRadius.circular(20)),
+            child: Text(_severity,
+                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: _color)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text('$pct%',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: _color)),
+        const SizedBox(height: 3),
         ClipRRect(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(3),
           child: LinearProgressIndicator(
             value: score.clamp(0.0, 1.0),
-            minHeight: 3,
+            minHeight: 4,
             backgroundColor: _color.withOpacity(0.15),
             valueColor: AlwaysStoppedAnimation<Color>(_color),
           ),
@@ -1519,129 +1670,77 @@ class _DiseaseMiniCell extends StatelessWidget {
   }
 }
 
-// ─── Downstream risk prediction section widgets ───────────────────────────────
+// ─── Quick action list row (plain, web-style) ──────────────────────────────
 
-class _PredRow {
-  final String label;
-  final int    pct;
-  /// When set, this text is shown instead of "$pct%" — used for the
-  /// rPPG "X/30 days · No result yet" guardrail state.
-  final String? displayText;
-  const _PredRow({required this.label, required this.pct, this.displayText});
-}
-
-class _PredictionSection extends StatelessWidget {
-  final String         icon, label, subtitle, emptyMessage;
-  final List<_PredRow> data;
-  final bool           loading;
-
-  const _PredictionSection({
-    required this.icon, required this.label, required this.subtitle,
-    required this.data, required this.loading, required this.emptyMessage,
+class _QuickActionRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String title, subtitle;
+  final bool highlighted;
+  // null   → no status indicator at all (e.g. Measure HRV, Risk Trends)
+  // false  → orange "due" dot (tool group not yet fully completed)
+  // true   → green check (tool group fully completed for its window)
+  final bool? done;
+  final VoidCallback onTap;
+  const _QuickActionRow({
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.highlighted = false,
+    this.done,
   });
 
-  Color _pctColor(int pct) {
-    if (pct < 40) return AppColors.riskLow;
-    if (pct < 60) return AppColors.warningAmber;
-    if (pct < 80) return AppColors.riskHigh;
-    return AppColors.riskCritical;
-  }
-
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Text(icon, style: const TextStyle(fontSize: 16)),
-            const SizedBox(width: 8),
-            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800,
-                      color: AppColors.textDark)),
-              Text(subtitle,
-                  style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
-            ]),
-          ]),
-          const SizedBox(height: 10),
-          if (loading)
-            const Center(child: Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: SizedBox(width: 20, height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary)),
-            ))
-          else if (data.isEmpty)
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        child: Container(
+          width: double.infinity,
+          color: highlighted ? AppColors.riskLow.withOpacity(0.06) : Colors.transparent,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(children: [
             Container(
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+              width: 42, height: 42,
               decoration: BoxDecoration(
-                  color: AppColors.surfaceLight,
-                  borderRadius: BorderRadius.circular(8)),
-              child: Row(children: [
-                const Icon(Icons.info_outline, size: 14, color: AppColors.textMedium),
-                const SizedBox(width: 8),
-                Expanded(child: Text(emptyMessage, style: AppTextStyles.smallText)),
+                  color: iconColor.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, color: iconColor, size: 20),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Flexible(
+                    child: Text(title,
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
+                            color: AppColors.textDark),
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                  if (done == false) ...[
+                    const SizedBox(width: 6),
+                    Container(width: 7, height: 7,
+                        decoration: const BoxDecoration(
+                            color: AppColors.warningAmber, shape: BoxShape.circle)),
+                  ] else if (done == true) ...[
+                    const SizedBox(width: 6),
+                    const Icon(Icons.check_circle, size: 15, color: AppColors.riskLow),
+                  ],
+                ]),
+                const SizedBox(height: 2),
+                Text(subtitle,
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.textMedium),
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
               ]),
-            )
-          else
-            _buildGrid(),
-        ]),
-      );
-
-  Widget _buildGrid() {
-    final rows = <Widget>[];
-    for (int i = 0; i < data.length; i += 3) {
-      final chunk = data.sublist(i, math.min(i + 3, data.length));
-      rows.add(Row(children: [
-        for (int j = 0; j < chunk.length; j++) ...[
-          Expanded(child: _PredCell(
-              row: chunk[j],
-              color: chunk[j].displayText != null
-                  ? AppColors.textMedium
-                  : _pctColor(chunk[j].pct))),
-          if (j < chunk.length - 1) const SizedBox(width: 6),
-        ],
-        for (int k = chunk.length; k < 3; k++) ...[
-          const SizedBox(width: 6),
-          const Expanded(child: SizedBox()),
-        ],
-      ]));
-      if (i + 3 < data.length) rows.add(const SizedBox(height: 6));
-    }
-    return Column(children: rows);
-  }
-}
-
-class _PredCell extends StatelessWidget {
-  final _PredRow row;
-  final Color    color;
-  const _PredCell({required this.row, required this.color});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: BoxDecoration(
-            color: color.withOpacity(0.09),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: color.withOpacity(0.25))),
-        child: Column(children: [
-          Text(row.label,
-              style: const TextStyle(fontSize: 11, color: AppColors.textDark,
-                  fontWeight: FontWeight.w700),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 4),
-          Text(
-            row.displayText ?? '${row.pct}%',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                fontSize: row.displayText != null ? 10 : 14,
-                fontWeight: FontWeight.w800, color: color),
-          ),
-        ]),
+            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.chevron_right, size: 20, color: AppColors.textLight),
+          ]),
+        ),
       );
 }
 
-// ─── Gauge painter / stat cards (unchanged) ────────────────────────────────
+// ─── Gauge painter / stat cards ─────────────────────────────────────────────
 
 class _GaugePainter extends CustomPainter {
   final double value;
@@ -1754,7 +1853,6 @@ class _StatCard extends StatelessWidget {
                 Text(label, style: AppTextStyles.cardSubtitle.copyWith(
                     color: AppColors.textDark, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 8),
-                // 30-day streak track — 4 rows of bars instead of 1 cramped line.
                 Column(children: [
                   Row(children: List.generate(8, (i) => Expanded(
                     child: Container(
@@ -1837,13 +1935,14 @@ class _CirclePainter extends CustomPainter {
   bool shouldRepaint(_CirclePainter old) => old.percent != percent;
 }
 
-// ── Today's Summary card — HRV (SDNN) and RMSSD are shown as SEPARATE
-//    metrics (they are not the same measurement): SDNN is the general "HRV"
-//    figure, RMSSD reflects short-term parasympathetic tone and gets its own
-//    interpreted status (Low / Moderate / Healthy) and color via
-//    ApiService.getRmssdStatus/getRmssdColor. Fatigue and Mood chips are
-//    always shown (with an explicit "not captured/logged yet" state) so it's
-//    obvious when it's a data gap rather than a UI bug. ─────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// Today's Summary — WEB-STYLE 4×2 GRID
+// Row 1: HRV, Mood, Fatigue, Type 2 Diabetes
+// Row 2: Cardiovascular, Chronic Stress, Infertility, Depression
+// Each tile: icon on top, big bold number, colored severity word, disease
+// label underneath — matching the web card exactly (image reference).
+// Morning/Evening "Done" pills sit below the grid, also matching web.
+// ══════════════════════════════════════════════════════════════════════════════
 class _TodaySummaryCard extends StatelessWidget {
   final String morningStatus, eveningStatus;
   final bool   loading;
@@ -1851,6 +1950,7 @@ class _TodaySummaryCard extends StatelessWidget {
   final Map<String, dynamic>? summary;
   final Map<String, dynamic>? moodToday;
   final String? moodSeverity;
+  final double? moodCheckValence;
   final double?   latestRmssd;
   final DateTime? latestRmssdAt;
   final Map<String, dynamic>? moodPredictions;
@@ -1866,6 +1966,7 @@ class _TodaySummaryCard extends StatelessWidget {
     this.summary,
     this.moodToday,
     this.moodSeverity,
+    this.moodCheckValence,
     this.latestRmssd,
     this.latestRmssdAt,
     this.moodPredictions,
@@ -1874,168 +1975,101 @@ class _TodaySummaryCard extends StatelessWidget {
     this.perDiseaseScores,
   });
 
-  int _riskPct(dynamic val) {
-    if (val is num) return (val.toDouble() * 100).round().clamp(0, 100);
-    if (val is Map) {
-      final s = val['risk_score'] ?? val['score'];
-      if (s is num) return (s.toDouble() * 100).round().clamp(0, 100);
+  static const Map<String, String> _diseaseLabels = <String, String>{
+    'cvd': 'Cardiovascular',
+    'cardiovascular': 'Cardiovascular',
+    't2d': 'Type 2 Diabetes',
+    'type2diabetes': 'Type 2 Diabetes',
+    'chronicstress': 'Chronic Stress',
+    'depression': 'Depression',
+    'infertility': 'Infertility',
+  };
+
+  int? _phq4TotalToday() {
+    final raw = moodToday?['phq4_total'] ?? moodToday?['phq4Total'];
+    if (raw is num) return raw.round();
+    // Fall back to summing the individual PHQ-4 items when the backend
+    // only persisted per-item answers.
+    final items = <num>[];
+    for (var i = 1; i <= 4; i++) {
+      final v = moodToday?['phq4Item$i'] ?? moodToday?['phq4_item_$i'];
+      if (v is num) items.add(v);
     }
-    return 0;
-  }
-
-  static String _diseaseLabel(String key) {
-    const labels = <String, String>{
-      'cardiovascular_disease': 'Cardiovascular',
-      'cardiovascular_risk': 'Cardiovascular',
-      'cardiovascular_risk_score': 'Cardiovascular',
-      'type_2_diabetes': 'Type 2 Diabetes',
-      't2d_risk': 'Type 2 Diabetes',
-      't2d_metabolic_risk_index': 'Type 2 Diabetes',
-      'chronic_stress': 'Chronic Stress',
-      'chronic_stress_severity': 'Chronic Stress',
-      'depression': 'Depression',
-      'infertility': 'Infertility',
-      'infertility_reproductive_risk': 'Infertility',
-      'heart_failure': 'Heart Failure',
-      'heart_failure_alert_score': 'Heart Failure',
-      'metabolic_syndrome': 'Metabolic Syndrome',
-      'metabolic_syndrome_risk': 'Metabolic Syndrome',
-      'dysmenorrhea': 'Dysmenorrhea',
-      'pmdd': 'PMDD',
-      'endometrial': 'Endometrial',
-      'sleep_quality': 'Sleep Quality',
-      'focus_memory': 'Focus & Memory',
-      'mental_wellness': 'Mental Wellness',
-      'mood_score': 'Mood Score',
-    };
-    return labels[key.toLowerCase()] ?? key;
-  }
-
-  List<Widget> _buildRiskChips() {
-    final chips = <MapEntry<String, int>>[];
-
-    // T2D + CVD from comprehensive per-disease scores
-    if (perDiseaseScores != null && perDiseaseScores!.isNotEmpty) {
-      for (final entry in perDiseaseScores!.entries) {
-        if (entry.value <= 0) continue;
-        final label = _diseaseLabel(entry.key);
-        if (label == 'Type 2 Diabetes' || label == 'Cardiovascular') {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        }
-      }
+    if (items.length == 4) {
+      return items.reduce((a, b) => a + b).round();
     }
-
-    // Chronic Stress + Depression from mood predictions
-    if (moodPredictions != null) {
-      final cs = moodPredictions!['ChronicStress'];
-      if (cs is Map && cs['risk_score'] != null) {
-        chips.add(MapEntry('Chronic Stress', _riskPct(cs['risk_score'])));
-      }
-      final dep = moodPredictions!['Depression'];
-      if (dep is Map && dep['risk_score'] != null) {
-        chips.add(MapEntry('Depression', _riskPct(dep['risk_score'])));
-      }
-    }
-
-    // Infertility from rPPG stress
-    if (rppgStress != null) {
-      final inf = rppgStress!['Infertility'];
-      if (inf is Map) {
-        final insufficient = inf['insufficient_trend_data'] == true;
-        if (!insufficient && inf['risk_score'] != null) {
-          chips.add(MapEntry('Infertility', _riskPct(inf['risk_score'])));
-        } else {
-          chips.add(MapEntry('Infertility', -1));
-        }
-      }
-    }
-
-    // Fallback: try perDiseaseScores for any missing ones
-    if (perDiseaseScores != null && perDiseaseScores!.isNotEmpty) {
-      final hasT2D = chips.any((e) => e.key == 'Type 2 Diabetes');
-      final hasCVD = chips.any((e) => e.key == 'Cardiovascular');
-      final hasChronic = chips.any((e) => e.key == 'Chronic Stress');
-      final hasDepression = chips.any((e) => e.key == 'Depression');
-      final hasInfertility = chips.any((e) => e.key == 'Infertility');
-      for (final entry in perDiseaseScores!.entries) {
-        if (entry.value <= 0) continue;
-        final label = _diseaseLabel(entry.key);
-        if (label == 'Type 2 Diabetes' && !hasT2D) {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        } else if (label == 'Cardiovascular' && !hasCVD) {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        } else if (label == 'Chronic Stress' && !hasChronic) {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        } else if (label == 'Depression' && !hasDepression) {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        } else if (label == 'Infertility' && !hasInfertility) {
-          chips.add(MapEntry(label, (entry.value * 100).round().clamp(0, 100)));
-        }
-      }
-    }
-
-    if (chips.isEmpty) return [];
-
-    // Group into rows of 4
-    final rows = <Widget>[];
-    for (int i = 0; i < chips.length; i += 4) {
-      final chunk = chips.sublist(i, (i + 4 < chips.length) ? i + 4 : chips.length);
-      rows.add(Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: chunk.map((e) {
-            final isUnavailable = e.value == -1;
-            final c = isUnavailable
-                ? AppColors.textMedium
-                : e.value < 30
-                    ? AppColors.riskLow
-                    : e.value < 60
-                        ? AppColors.warningAmber
-                        : AppColors.riskHigh;
-            return _MetricChip(
-              icon: Icons.monitor_heart,
-              label: e.key,
-              value: isUnavailable ? 'Pending' : '${e.value}%',
-              color: c,
-            );
-          }).toList(),
-        ),
-      ));
-    }
-    return rows;
-  }
-
-  // Shows the mood as a meaningful label. Priority:
-  // 1. Mood prediction severity from GET /mood/predictions/latest (e.g. "Minimal", "Mild", "Moderate")
-  // 2. Affect valence mapped to human-readable label (1→Low, 2→Neutral, 3→Positive)
-  // 3. PHQ-4 total mapped to wellness level
-  String? _moodValue() {
-    // Priority 1: affect_valence from today's mood log (matches web app)
-    final valence = moodToday?['affect_valence'] ?? moodToday?['affectValence'];
-    if (valence is num) {
-      final v = valence.round();
-      if (v == 1) return 'Low';
-      if (v == 2) return 'Neutral';
-      if (v == 3) return 'Positive';
-      return '$v';
-    }
-
-    // Priority 2: severity from mood predictions (e.g. "Minimal", "Mild", "Moderate")
-    if (moodSeverity != null && moodSeverity!.isNotEmpty) return moodSeverity;
-
-    // Priority 3: PHQ-4 total from today's mood log
-    final phq4Total = moodToday?['phq4_total'];
-    if (phq4Total is num) {
-      final t = phq4Total.round();
-      if (t <= 2) return 'Well';
-      if (t <= 5) return 'Mild concern';
-      if (t <= 9) return 'Moderate';
-      return 'Elevated';
-    }
-
     return null;
+  }
+
+  String _hrvMeaning(double r) {
+    if (r >= 50) return 'Excellent';
+    if (r >= 40) return 'Very Good';
+    if (r >= 30) return 'Good';
+    if (r >= 20) return 'Low';
+    if (r >= 10) return 'Very Low';
+    return 'Extremely Low';
+  }
+
+  String _fatigueMeaning(double f) => f <= 3 ? 'Good · lots of energy' : f <= 6 ? 'Tired · mid-day feeling' : 'Exhausted · low energy';
+  Color  _fatigueColor(double f)   =>
+      f <= 3 ? AppColors.riskLow : f <= 6 ? AppColors.warningAmber : AppColors.riskHigh;
+
+  _MetricData _diseaseMetricFromComprehensive(String label) {
+    if (perDiseaseScores == null) return const _MetricData.unavailable();
+    for (final entry in perDiseaseScores!.entries) {
+      final normalizedKey = entry.key.toString().toLowerCase();
+      final match = _diseaseLabels[normalizedKey] == label ||
+          entry.key.toString() == label;
+      if (!match) continue;
+      final score = entry.value;
+      if (score is! num || score <= 0) continue;
+      final pct = (score.toDouble() * 100).round().clamp(0, 100);
+      final severity = ApiService.getSeverityLevel(score.toDouble());
+      return _MetricData(
+          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+    }
+    return const _MetricData.unavailable();
+  }
+
+  _MetricData _diseaseMetricByKey(String key) {
+    if (perDiseaseScores == null) return const _MetricData.unavailable();
+    final v = perDiseaseScores![key];
+    if (v is num && v > 0) {
+      final pct = (v * 100).round().clamp(0, 100);
+      final severity = ApiService.getSeverityLevel(v.toDouble());
+      return _MetricData(
+          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+    }
+    return const _MetricData.unavailable();
+  }
+
+  _MetricData _diseaseMetricFromMood(String key) {
+    final val = moodPredictions?[key];
+    if (val is Map && val['risk_score'] != null) {
+      final score = (val['risk_score'] as num).toDouble();
+      final pct = (score * 100).round().clamp(0, 100);
+      final severity = ApiService.getSeverityLevel(score);
+      return _MetricData(
+          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+    }
+    return const _MetricData.unavailable();
+  }
+
+  _MetricData _infertilityMetric() {
+    final byComprehensive = _diseaseMetricByKey('Infertility');
+    if (byComprehensive.available) return byComprehensive;
+    final inf = rppgStress?['Infertility'];
+    if (inf is Map) {
+      final insufficient = inf['insufficient_trend_data'] == true;
+      if (!insufficient && inf['risk_score'] != null) {
+        final score = (inf['risk_score'] as num).toDouble();
+        final pct = (score * 100).round().clamp(0, 100);
+        final severity = ApiService.getSeverityLevel(score);
+        return _MetricData(
+            value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+      }
+    }
+    return const _MetricData.unavailable();
   }
 
   @override
@@ -2068,18 +2102,71 @@ class _TodaySummaryCard extends StatelessWidget {
       );
     }
 
-    final hrvRmssdToday  = (summary?['hrv_rmssd_ms'] as num?)?.toDouble();
+    final hrvRmssdToday = (summary?['hrv_rmssd_ms'] as num?)?.toDouble();
     final fatigue        = (summary?['fatigue_mfi5_vas'] as num?)?.toDouble();
-    final moodValue       = _moodValue();
+    final rmssd          = hrvRmssdToday ?? latestRmssd;
 
-    // Prefer today's own RMSSD capture; fall back to the most recent rPPG
-    // session rather than hiding it entirely.
-    final rmssd            = hrvRmssdToday ?? latestRmssd;
-    final rmssdIsFallback   = hrvRmssdToday == null && latestRmssd != null;
+    final hrvMetric = rmssd != null
+        ? _MetricData(
+            value: rmssd.toStringAsFixed(0),
+            meaning: _hrvMeaning(rmssd),
+            color: ApiService.getRmssdColor(rmssd))
+        : const _MetricData.unavailable();
 
-    final hasAnyData = rmssd != null || fatigue != null || moodValue != null;
+    // HYBRID: Mood Check (Daily Continuous Tools, 1-9 valence) is the
+    // primary source since it's the most specific "how do you feel right
+    // now" reading. If it hasn't been logged today, fall back to the old
+    // sources (PHQ-4 total, then affect_valence, then severity label) so
+    // the tile isn't left blank just because Mood Check was skipped.
+    _MetricData moodMetric;
+    if (moodCheckValence != null) {
+      final v = moodCheckValence!;
+      final label = v >= 7 ? 'Positive' : v >= 4 ? 'Neutral' : 'Negative';
+      final color = v >= 7
+          ? AppColors.riskLow
+          : v >= 4 ? AppColors.warningAmber : AppColors.riskHigh;
+      moodMetric = _MetricData(value: '${v.round()}', meaning: label, color: color);
+    } else {
+      final phq4Total = _phq4TotalToday();
+      if (phq4Total != null) {
+        final normalized = (phq4Total / 12).clamp(0.0, 1.0);
+        final severity = ApiService.getSeverityLevel(normalized);
+        moodMetric = _MetricData(
+            value: '$phq4Total', meaning: severity, color: ApiService.getSeverityColor(severity));
+      } else {
+        final valence = moodToday?['affect_valence'] ?? moodToday?['affectValence'];
+        if (valence is num) {
+          final v = valence.round();
+          const valenceLabels = {1: 'Negative', 2: 'Neutral', 3: 'Positive'};
+          moodMetric = _MetricData(
+              value: '$v', meaning: valenceLabels[v] ?? '—', color: AppColors.textMedium);
+        } else if (moodSeverity != null && moodSeverity!.isNotEmpty) {
+          moodMetric = _MetricData(
+              value: moodSeverity!, meaning: '', color: ApiService.getSeverityColor(moodSeverity!));
+        } else {
+          moodMetric = const _MetricData.unavailable();
+        }
+      }
+    }
+
+    final fatigueMetric = fatigue != null
+        ? _MetricData(
+            value: fatigue.round().toString(),
+            meaning: _fatigueMeaning(fatigue),
+            color: _fatigueColor(fatigue))
+        : const _MetricData.unavailable();
+
+    final cvdMetric         = _diseaseMetricByKey('CVD');
+    final infertilityMetric = _infertilityMetric();
+    final t2dMetric         = _diseaseMetricByKey('T2D');
+    final stressMetric      = () {
+      final byComprehensive = _diseaseMetricByKey('ChronicStress');
+      return byComprehensive.available ? byComprehensive : _diseaseMetricFromMood('ChronicStress');
+    }();
+    final depressionMetric  = _diseaseMetricFromMood('Depression');
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
           color: AppColors.surfaceWhite,
@@ -2089,105 +2176,118 @@ class _TodaySummaryCard extends StatelessWidget {
                   ? AppColors.riskLow.withOpacity(0.3)
                   : AppColors.cardBorder)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          _StatusDot(label: 'Morning', status: morningStatus),
-          const SizedBox(width: 20),
-          _StatusDot(label: 'Evening', status: eveningStatus),
+        // Row 1: HRV, Mood, Fatigue, Type 2 Diabetes
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: _WebMetricTile(icon: Icons.favorite_border, label: 'HRV', data: hrvMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.wb_sunny_outlined, label: 'Mood', data: moodMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.trending_up, label: 'Fatigue', data: fatigueMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.opacity, label: 'Type 2 Diabetes', data: t2dMetric)),
         ]),
-        if (bothDone) ...[
-          const SizedBox(height: 10),
-          const Row(children: [
-            Icon(Icons.check_circle, size: 14, color: AppColors.riskLow),
-            SizedBox(width: 6),
-            Text('Both complete — Downstream risk predictions running',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                    color: AppColors.riskLow)),
-          ]),
-        ],
+        const SizedBox(height: 10),
 
-        if (loadingSummary && !hasAnyData) ...[
-          const SizedBox(height: 12),
-          const Center(child: SizedBox(height: 18, width: 18,
-              child: CircularProgressIndicator(strokeWidth: 2))),
-        ] else ...[
-          const SizedBox(height: 14),
-          const Divider(height: 1, color: Color(0xFFF2F4F7)),
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            _MetricChip(
-              icon: Icons.favorite_border,
-              label: 'HRV',
-              value: rmssd != null
-                  ? '${rmssd.toStringAsFixed(0)} ms'
-                      '${rmssdIsFallback ? ' · last capture' : ''}'
-                      '  •  ${ApiService.getRmssdStatus(rmssd)}'
-                  : 'Not captured yet',
-              color: rmssd != null ? ApiService.getRmssdColor(rmssd) : const Color(0xFF3A7BD5),
-            ),
-            _MetricChip(
-              icon: Icons.battery_2_bar_outlined,
-              label: 'Fatigue',
-              value: fatigue != null ? '${fatigue.toStringAsFixed(1)}/10' : 'Not logged yet',
-              color: const Color(0xFFFFB347),
-            ),
-            _MetricChip(
-              icon: Icons.mood_outlined,
-              label: 'Mood',
-              value: moodValue ?? 'Not logged yet',
-              color: const Color(0xFF4CAF9A),
-            ),
-          ]),
-          if (rmssd != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              ApiService.getRmssdDescription(rmssd),
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
-                  color: ApiService.getRmssdColor(rmssd)),
-            ),
-          ],
-          // ── downstream risk chips ─────────────────────────────────────────
-          ..._buildRiskChips(),
-        ],
+        // Row 2: Cardiovascular, Chronic Stress, Infertility, Depression
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: _WebMetricTile(icon: Icons.favorite, label: 'Cardiovascular', data: cvdMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.psychology_alt_outlined, label: 'Chronic Stress', data: stressMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.gps_fixed, label: 'Infertility', data: infertilityMetric)),
+          const SizedBox(width: 6),
+          Expanded(child: _WebMetricTile(icon: Icons.sentiment_dissatisfied_outlined, label: 'Depression', data: depressionMetric)),
+        ]),
+
+        const SizedBox(height: 14),
+        Row(children: [
+          _StatusPill(label: 'Morning', status: morningStatus),
+          const SizedBox(width: 10),
+          _StatusPill(label: 'Evening', status: eveningStatus),
+        ]),
       ]),
     );
   }
 }
 
-class _MetricChip extends StatelessWidget {
-  final IconData icon;
-  final String   label, value;
-  final Color    color;
-  const _MetricChip({
-    required this.icon, required this.label, required this.value, required this.color,
+/// Value bundle for one Today's Summary tile.
+class _MetricData {
+  final String value;
+  final String meaning;
+  final Color color;
+  final bool available;
+  const _MetricData({
+    required this.value,
+    required this.meaning,
+    required this.color,
+    this.available = true,
   });
+  const _MetricData.unavailable()
+      : value = '—',
+        meaning = 'Not available',
+        color = AppColors.textMedium,
+        available = false;
+}
+
+/// Web-style tile: icon on top (no background circle), big bold number,
+/// colored severity word beneath it, disease/metric name label at the very
+/// bottom — sized to fit 4-across without overflow. FittedBox wraps every
+/// text element so a tight column width scales the text down instead of
+/// throwing a RenderFlex overflow.
+class _WebMetricTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final _MetricData data;
+  const _WebMetricTile({required this.icon, required this.label, required this.data});
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
         decoration: BoxDecoration(
-            color: color.withOpacity(0.10),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: color.withOpacity(0.3))),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700,
-                  color: AppColors.textMedium),
-                  overflow: TextOverflow.ellipsis, maxLines: 1),
-              Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800,
-                  color: AppColors.textDark),
-                  overflow: TextOverflow.ellipsis, maxLines: 1),
-            ]),
-          ),
-        ]),
+          color: data.color.withOpacity(0.07),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: data.color),
+            const SizedBox(height: 5),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                data.value,
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textDark),
+                maxLines: 1,
+              ),
+            ),
+            const SizedBox(height: 2),
+            if (data.meaning.isNotEmpty)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  data.meaning,
+                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: data.color),
+                  maxLines: 1,
+                ),
+              ),
+            const SizedBox(height: 3),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                style: const TextStyle(fontSize: 9.5, color: AppColors.textMedium, fontWeight: FontWeight.w500),
+                maxLines: 1,
+              ),
+            ),
+          ],
+        ),
       );
 }
 
-class _StatusDot extends StatelessWidget {
+class _StatusPill extends StatelessWidget {
   final String label, status;
-  const _StatusDot({required this.label, required this.status});
+  const _StatusPill({required this.label, required this.status});
 
   Color get _color {
     switch (status) {
@@ -2208,13 +2308,19 @@ class _StatusDot extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Row(children: [
-        Container(width: 8, height: 8,
-            decoration: BoxDecoration(color: _color, shape: BoxShape.circle)),
-        const SizedBox(width: 6),
-        Text('$label: $_statusLabel',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _color)),
-      ]);
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+            color: _color.withOpacity(0.10),
+            borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 7, height: 7,
+              decoration: BoxDecoration(color: _color, shape: BoxShape.circle)),
+          const SizedBox(width: 6),
+          Text('$label: $_statusLabel',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _color)),
+        ]),
+      );
 }
 
 class _NavItem extends StatelessWidget {
