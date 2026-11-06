@@ -11,17 +11,10 @@ import 'api_service.dart';
 // CycleCalendarScreen
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// One logged cycle, parsed straight from GET /menstrual/history.
-///
-/// CONFIRMED FIELD SHAPE (from live logcat, not the doc's snake_case guess):
-/// the payload is camelCase — periodStartDate, periodEndDate, mensesLength,
-/// cycleNumber, hasOvulationPeak, cycleLength — while the *aggregates* block
-/// alongside it is snake_case (mean_cycle_len, mean_luteal, CLV, n_cycles).
-/// Both shapes are handled below using the confirmed keys, not guesses.
 class _PeriodEntry {
   final DateTime startDate;
   final DateTime endDate;
-  final int      mensesLength;   // from server — never recomputed locally
+  final int      mensesLength;
   final int?     cycleLength;
   final int?     cycleNumber;
   final bool     hasOvulationPeak;
@@ -49,13 +42,8 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
   List<_PeriodEntry> _periods = [];
 
   // All of these come from the SAME /menstrual/history response's
-  // `aggregates` block (CLV, mean_cycle_len, mean_luteal, n_cycles,
-  // mean_menses_len). There is no second call anymore — the previous code
-  // fetched /menstrual/history twice (once directly, once indirectly via
-  // getCycleStats(), which itself just calls /menstrual/history again) and
-  // some fields (mean_luteal_phase) it tried to read from the second call
-  // never existed there at all, which is why luteal phase was always stuck
-  // on its hardcoded fallback of 14.
+  // `aggregates` block. Nothing here is hardcoded — every number below is
+  // read straight from the API response.
   int    _avgCycleLength  = 0;
   double _avgPeriodLength = 0;
   int    _nCycles         = 0;
@@ -63,11 +51,14 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
   int    _lutealPhase     = 0;
   bool   _hasAggregates   = false;
 
-  // Predicted next period / fertile window / ovulation are NOT provided by
-  // any documented endpoint — there is no /menstrual/predict-next-period.
-  // These are computed locally from the person's own logged data (most
-  // recent period start + their own average cycle length + their own
-  // average luteal phase length), never from a fixed/made-up constant.
+  // Irregularity flags — also straight from the aggregates block
+  // (anovulatory_rate, unusual_bleed_rate). Drives the green/amber banner
+  // that mirrors web's "No Cycle Irregularity Detected" card.
+  double? _anovulatoryRate;
+  double? _unusualBleedRate;
+
+  // Predicted next period / fertile window / ovulation are computed locally
+  // from the person's own logged data — never from a fixed constant.
   DateTime? _nextPeriodStart;
   DateTime? _nextPeriodEnd;
   DateTime? _fertileStart;
@@ -111,29 +102,11 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
           final sStr = p['periodStartDate'] as String?;
           final eStr = p['periodEndDate'] as String?;
           if (sStr == null || eStr == null) continue;
-          final sRaw = DateTime.tryParse(sStr);
-          final eRaw = DateTime.tryParse(eStr);
-          if (sRaw == null || eRaw == null) continue;
-          // Normalize to a bare local calendar date (Y/M/D only, no
-          // time-of-day, no UTC flag). The backend echoes dates as
-          // UTC-midnight timestamps (e.g. "2026-07-17T00:00:00.000Z")
-          // even though they represent a plain calendar date the user
-          // picked locally. Comparing that UTC-flagged instant directly
-          // against this screen's local-midnight calendar cells shifted
-          // boundaries by a day — Lagos is UTC+1, so local midnight is an
-          // *earlier* instant than UTC midnight for "the same" date, which
-          // made `d.isBefore(r.startDate)` true for the actual start day
-          // itself, pushing the highlighted/counted range one day later
-          // than it should be. Rebuilding from the raw Y/M/D fields
-          // removes the zone mismatch everywhere `s`/`e2` are used below
-          // (highlighting, mensesLength fallback, next-period prediction).
-          final s  = DateTime(sRaw.year, sRaw.month, sRaw.day);
-          final e2 = DateTime(eRaw.year, eRaw.month, eRaw.day);
+          final s  = ApiService.parseApiDateOnly(sStr);
+          final e2 = ApiService.parseApiDateOnly(eStr);
+          if (s == null || e2 == null) continue;
 
           final mensesLength = (p['mensesLength'] as num?)?.toInt()
-              // fall back to an honest calendar count only if the server
-              // genuinely didn't send mensesLength for this entry — never
-              // silently prefer the computed value over the real one.
               ?? (e2.difference(s).inDays + 1);
 
           parsed.add(_PeriodEntry(
@@ -148,6 +121,25 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
       }
       parsed.sort((a, b) => b.startDate.compareTo(a.startDate));
 
+      // Fill in any cycleLength the backend didn't send by measuring the
+      // gap between consecutive period start dates (newest → older). Only
+      // the oldest entry has no later period to measure against and keeps
+      // its cycle length null — nothing here is a hardcoded constant.
+      for (int i = 0; i < parsed.length; i++) {
+        final entry = parsed[i];
+        if (entry.cycleLength != null) continue;
+        final prevStart = i + 1 < parsed.length ? parsed[i + 1].startDate : null;
+        if (prevStart == null) continue;
+        parsed[i] = _PeriodEntry(
+          startDate: entry.startDate,
+          endDate: entry.endDate,
+          mensesLength: entry.mensesLength,
+          cycleLength: entry.startDate.difference(prevStart).inDays,
+          cycleNumber: entry.cycleNumber,
+          hasOvulationPeak: entry.hasOvulationPeak,
+        );
+      }
+
       final agg = data['aggregates'] as Map<String, dynamic>?;
 
       int    avgCycleLength  = _avgCycleLength;
@@ -156,6 +148,8 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
       double clv             = _clv;
       int    lutealPhase     = _lutealPhase;
       bool   hasAggregates   = false;
+      double? anovulatoryRate = _anovulatoryRate;
+      double? unusualBleedRate = _unusualBleedRate;
 
       if (agg != null) {
         hasAggregates = true;
@@ -164,11 +158,10 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
         nCycles         = (agg['n_cycles']         as num?)?.toInt() ?? nCycles;
         clv             = (agg['CLV']              as num?)?.toDouble() ?? clv;
         lutealPhase     = (agg['mean_luteal']       as num?)?.round() ?? lutealPhase;
+        anovulatoryRate  = (agg['anovulatory_rate']  as num?)?.toDouble();
+        unusualBleedRate = (agg['unusual_bleed_rate'] as num?)?.toDouble();
       }
 
-      // Predicted next period / fertile window / ovulation, derived only
-      // from this person's own most recent period + their own average
-      // cycle length + their own average luteal phase — no magic numbers.
       DateTime? nextStart, nextEnd, fertStart, fertEnd, ovulation;
       if (parsed.isNotEmpty && avgCycleLength > 0) {
         final mostRecent = parsed.first;
@@ -192,16 +185,14 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
         _clv             = clv;
         _lutealPhase     = lutealPhase;
         _hasAggregates   = hasAggregates;
+        _anovulatoryRate = anovulatoryRate;
+        _unusualBleedRate = unusualBleedRate;
         _nextPeriodStart = nextStart;
         _nextPeriodEnd   = nextEnd;
         _fertileStart    = fertStart;
         _fertileEnd      = fertEnd;
         _ovulationDay    = ovulation;
       });
-      debugPrint('>>> [CycleCalendar] aggregates block: $agg');
-      debugPrint('>>> [CycleCalendar] FINAL STATE — avgCycleLength: $_avgCycleLength, '
-          'avgPeriodLength: $_avgPeriodLength, nCycles: $_nCycles, clv: $_clv, '
-          'lutealPhase: $_lutealPhase, periods: ${_periods.length}');
     } catch (e, st) {
       debugPrint('>>> [CycleCalendar] _loadAll EXCEPTION: $e');
       debugPrint('>>> [CycleCalendar] stack: $st');
@@ -282,11 +273,17 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
     return _nextPeriodStart!.difference(DateTime.now()).inDays;
   }
 
-  /// Real fertile-window length in days, computed from the actual predicted
-  /// dates — never a hardcoded number.
   int? get _fertileWindowDays {
     if (_fertileStart == null || _fertileEnd == null) return null;
     return _fertileEnd!.difference(_fertileStart!).inDays + 1;
+  }
+
+  /// True only when the API's own aggregate flags say so — never assumed.
+  bool? get _noIrregularityDetected {
+    if (_anovulatoryRate == null && _unusualBleedRate == null) return null;
+    final anov = _anovulatoryRate ?? 0;
+    final bleed = _unusualBleedRate ?? 0;
+    return anov <= 0 && bleed <= 0;
   }
 
   Future<void> _openLogPeriod() async {
@@ -319,6 +316,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
     }
 
     final grid = _buildGrid();
+    final irregularity = _noIrregularityDetected;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -334,49 +332,30 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
             bottom: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 20, 20),
-              child: Column(children: [
-                Row(children: [
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
+              child: Row(children: [
+                GestureDetector(
+                  onTap: () => Navigator.pop(context),
+                  child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
+                ),
+                const SizedBox(width: 14),
+                const Expanded(child: Text('Cycle History',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700,
+                        color: Colors.white))),
+                GestureDetector(
+                  onTap: _openLogPeriod,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.2),
+                        borderRadius: BorderRadius.circular(20)),
+                    child: const Row(children: [
+                      Icon(Icons.add, color: Colors.white, size: 16),
+                      SizedBox(width: 4),
+                      Text('Log Period', style: TextStyle(color: Colors.white,
+                          fontSize: 13, fontWeight: FontWeight.w600)),
+                    ]),
                   ),
-                  const SizedBox(width: 14),
-                  const Expanded(child: Text('Cycle Calendar',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700,
-                          color: Colors.white))),
-                  GestureDetector(
-                    onTap: _openLogPeriod,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(20)),
-                      child: const Row(children: [
-                        Icon(Icons.add, color: Colors.white, size: 16),
-                        SizedBox(width: 4),
-                        Text('Log Period', style: TextStyle(color: Colors.white,
-                            fontSize: 13, fontWeight: FontWeight.w600)),
-                      ]),
-                    ),
-                  ),
-                ]),
-                const SizedBox(height: 18),
-                Row(children: [
-                  _HeaderPill(
-                    label: 'Next Period',
-                    value: _nextPeriodStart == null ? 'Log more'
-                        : _daysUntilNext <= 0 ? 'Due now' : 'In $_daysUntilNext days',
-                    icon: Icons.circle, iconColor: const Color(0xFFFF6B6B),
-                  ),
-                  const SizedBox(width: 10),
-                  _HeaderPill(
-                      label: 'Avg Cycle',
-                      value: _avgCycleLength > 0 ? '$_avgCycleLength days' : '—',
-                      icon: Icons.loop, iconColor: Colors.white70),
-                  const SizedBox(width: 10),
-                  _HeaderPill(label: 'Cycles Logged', value: '$_nCycles',
-                      icon: Icons.bar_chart, iconColor: Colors.white70),
-                ]),
+                ),
               ]),
             ),
           ),
@@ -403,6 +382,71 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       const Icon(Icons.warning_amber_outlined, size: 16, color: AppColors.warningAmber),
                       const SizedBox(width: 8),
                       Text(_loadError!, style: const TextStyle(fontSize: 13, color: AppColors.warningAmber)),
+                    ]),
+                  ),
+
+                // ── 4 live stat cards — matches web's Cycles Logged /
+                // Avg. Cycle Length / Avg. Period Length / Cycle Variability
+                // row exactly. Every value is read straight from state set
+                // in _loadAll() above; nothing here is a literal number.
+                Row(children: [
+                  Expanded(child: _StatTile(
+                      value: '$_nCycles', label: 'Cycles\nLogged')),
+                  const SizedBox(width: 8),
+                  Expanded(child: _StatTile(
+                      value: _avgCycleLength > 0 ? '$_avgCycleLength' : '—',
+                      label: 'Avg. Cycle\nLength')),
+                  const SizedBox(width: 8),
+                  Expanded(child: _StatTile(
+                      value: _avgPeriodLength > 0
+                          ? _avgPeriodLength.toStringAsFixed(1) : '—',
+                      label: 'Avg. Period\nLength')),
+                  const SizedBox(width: 8),
+                  Expanded(child: _StatTile(
+                      value: _nCycles >= 3 ? _clv.toStringAsFixed(1) : '—',
+                      label: 'Cycle\nVariability\n(CLV)')),
+                ]),
+                const SizedBox(height: 14),
+
+                // ── Irregularity banner — computed live from the
+                // aggregates' anovulatory_rate / unusual_bleed_rate flags.
+                // If the API hasn't sent those fields yet, we show nothing
+                // rather than guessing.
+                if (irregularity != null)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: (irregularity ? AppColors.riskLow : AppColors.warningAmber)
+                          .withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border(left: BorderSide(
+                          color: irregularity ? AppColors.riskLow : AppColors.warningAmber,
+                          width: 4)),
+                    ),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(irregularity ? Icons.check_circle : Icons.warning_amber_outlined,
+                          size: 20,
+                          color: irregularity ? AppColors.riskLow : AppColors.warningAmber),
+                      const SizedBox(width: 10),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(
+                          irregularity ? 'No Cycle Irregularity Detected' : 'Cycle Irregularity Detected',
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800,
+                              color: irregularity ? AppColors.riskLow : AppColors.warningAmber),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          irregularity
+                              ? 'No menstrual irregularity flags detected'
+                              : [
+                                  if ((_anovulatoryRate ?? 0) > 0) 'Anovulatory cycles detected',
+                                  if ((_unusualBleedRate ?? 0) > 0) 'Unusual bleeding pattern detected',
+                                ].join(' · '),
+                          style: const TextStyle(fontSize: 12.5, color: AppColors.textMedium),
+                        ),
+                      ])),
                     ]),
                   ),
 
@@ -481,65 +525,6 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
 
                 const SizedBox(height: 16),
 
-                // Cycle Summary
-                _SectionCard(title: 'Cycle Summary', children: [
-                  Row(children: [
-                    Expanded(child: _StatBox(
-                        label: 'Avg Cycle',
-                        value: _avgCycleLength > 0 ? '$_avgCycleLength' : '—',
-                        unit: 'days', color: AppColors.primary)),
-                    const SizedBox(width: 12),
-                    Expanded(child: _StatBox(
-                        label: 'Avg Period',
-                        value: _avgPeriodLength > 0
-                            ? _avgPeriodLength.toStringAsFixed(1) : '—',
-                        unit: 'days', color: const Color(0xFFFF6B6B))),
-                    const SizedBox(width: 12),
-                    Expanded(child: _StatBox(label: 'Cycles', value: '$_nCycles',
-                        unit: 'logged', color: const Color(0xFF9C27B0))),
-                  ]),
-                  const SizedBox(height: 12),
-                  Row(children: [
-                    Expanded(child: _StatBox(
-                        label: 'Luteal Phase',
-                        value: _lutealPhase > 0 ? '$_lutealPhase' : '—',
-                        unit: 'days', color: const Color(0xFF3A7BD5))),
-                    const SizedBox(width: 12),
-                    Expanded(child: _StatBox(
-                        label: 'Variability',
-                        value: _nCycles >= 3 ? _clv.toStringAsFixed(1) : '—',
-                        unit: _nCycles >= 3 ? 'SD' : 'need 3+',
-                        color: const Color(0xFFF5A623))),
-                    const SizedBox(width: 12),
-                    Expanded(child: _StatBox(
-                        label: 'Fertile Days',
-                        value: _fertileWindowDays != null ? '$_fertileWindowDays' : '—',
-                        unit: 'days', color: const Color(0xFF4CAF9A))),
-                  ]),
-                  if (_nCycles < 3) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary.withOpacity(0.06),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.primary.withOpacity(0.15)),
-                      ),
-                      child: Row(children: [
-                        const Icon(Icons.info_outline, size: 14, color: AppColors.primary),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text(
-                          'Log ${3 - _nCycles} more cycle${3 - _nCycles > 1 ? 's' : ''} '
-                          'to unlock Cycle Variability',
-                          style: const TextStyle(fontSize: 12, color: AppColors.textMedium),
-                        )),
-                      ]),
-                    ),
-                  ],
-                ]),
-
-                const SizedBox(height: 16),
-
                 // Upcoming
                 if (_nextPeriodStart != null)
                   _SectionCard(title: 'Upcoming', children: [
@@ -576,26 +561,37 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
 
                 const SizedBox(height: 16),
 
-                // Past Periods — now shows the same per-cycle facts web
-                // shows (Ovulation Detected, Cycle N), and the real
-                // server-reported duration instead of a recomputed one.
-                _SectionCard(
-                  title: 'Past Periods',
-                  children: _periods.isEmpty
-                      ? [const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 12),
-                          child: Text('No periods logged yet. Tap "Log Period" to get started.',
-                              style: TextStyle(fontSize: 13, color: AppColors.textMedium),
-                              textAlign: TextAlign.center),
-                        )]
-                      : _periods.map((p) {
-                          return Column(children: [
-                            _PastPeriodRow(entry: p),
-                            if (p != _periods.last)
-                              const Divider(height: 20, color: Color(0xFFF2F4F7)),
-                          ]);
-                        }).toList(),
+                // ── Recent Periods — restyled as individual white cards
+                // matching web's "Recent Periods" list: date range + "N
+                // days · Cycle N" tag, a proportional intensity bar, and a
+                // "Cycle: N days" chip. NOTE: the API's GET /menstrual/history
+                // does not return day-by-day bleeding intensity (only the
+                // aggregate mensesLength), so the bar reflects the real
+                // logged period LENGTH proportionally — it cannot show the
+                // real per-day Spotting/Light/Medium/Heavy colors web shows
+                // unless the backend starts returning that array.
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Recent Periods', style: AppTextStyles.sectionTitle),
                 ),
+                const SizedBox(height: 12),
+                if (_periods.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                        color: AppColors.surfaceWhite,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.cardBorder)),
+                    child: const Text('No periods logged yet. Tap "Log Period" to get started.',
+                        style: TextStyle(fontSize: 13, color: AppColors.textMedium),
+                        textAlign: TextAlign.center),
+                  )
+                else
+                  ..._periods.map((p) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _RecentPeriodCard(entry: p),
+                      )),
 
                 const SizedBox(height: 8),
               ]),
@@ -629,7 +625,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// PeriodLogScreen  (unchanged — not part of the reported +1 day mismatch)
+// PeriodLogScreen  (unchanged from prior version)
 // ══════════════════════════════════════════════════════════════════════════════
 class PeriodLogScreen extends StatefulWidget {
   const PeriodLogScreen({super.key});
@@ -1291,7 +1287,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   Row(children: [
                     const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                     const SizedBox(width: 8),
-                    const Text('Disease Risk Predictions',
+                    const Text('Health Conditions Risk Status',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                             color: AppColors.textDark)),
                     const Spacer(),
@@ -1302,8 +1298,8 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   const SizedBox(height: 4),
                   Text(
                     _loadingRisks
-                        ? 'Running AI predictions...'
-                        : 'From AI model — menstrual risk scores',
+                        ? 'Updating your cycle insights...'
+                        : 'Based on your cycle and check-ins',
                     style: AppTextStyles.cardSubtitle.copyWith(fontSize: 11),
                   ),
                   const SizedBox(height: 14),
@@ -1623,34 +1619,26 @@ class _CalendarCell extends StatelessWidget {
   }
 }
 
-class _HeaderPill extends StatelessWidget {
-  final String label, value;
-  final IconData icon;
-  final Color iconColor;
-
-  const _HeaderPill({required this.label, required this.value,
-      required this.icon, required this.iconColor});
-
+/// One of the 4 top stat cards (Cycles Logged / Avg. Cycle Length /
+/// Avg. Period Length / Cycle Variability) — plain white card matching web.
+class _StatTile extends StatelessWidget {
+  final String value, label;
+  const _StatTile({required this.value, required this.label});
   @override
-  Widget build(BuildContext context) => Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
-              borderRadius: BorderRadius.circular(10)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(icon, size: 8, color: iconColor),
-              const SizedBox(width: 4),
-              Text(label, style: const TextStyle(fontSize: 10,
-                  color: Colors.white70, fontWeight: FontWeight.w500)),
-            ]),
-            const SizedBox(height: 3),
-            Text(value, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: Colors.white,
-                    fontWeight: FontWeight.w700)),
-          ]),
-        ),
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.cardBorder)),
+        child: Column(children: [
+          Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800,
+              color: AppColors.textDark)),
+          const SizedBox(height: 4),
+          Text(label, textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10.5, color: AppColors.textMedium,
+                  fontWeight: FontWeight.w600, height: 1.2)),
+        ]),
       );
 }
 
@@ -1733,36 +1721,14 @@ class _EventRow extends StatelessWidget {
       ]);
 }
 
-class _StatBox extends StatelessWidget {
-  final String label, value, unit;
-  final Color color;
-  const _StatBox({required this.label, required this.value,
-      required this.unit, required this.color});
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-            color: color.withOpacity(0.06),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: color.withOpacity(0.15))),
-        child: Column(children: [
-          Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: color)),
-          const SizedBox(height: 2),
-          Text(unit, style: TextStyle(fontSize: 10, color: color.withOpacity(0.7))),
-          const SizedBox(height: 4),
-          Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMedium),
-              textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
-        ]),
-      );
-}
-
-/// Past-period row — now shows exactly what web shows for the same cycle:
-/// the server's own mensesLength (not a recomputed calendar diff), plus
-/// "Ovulation Detected" and "Cycle N" pulled straight from hasOvulationPeak
-/// / cycleNumber, which the previous version discarded entirely.
-class _PastPeriodRow extends StatelessWidget {
+/// Recent-period card matching web's "Recent Periods" list: date range,
+/// "N days · Cycle N" tag, a proportional bar sized to the real logged
+/// mensesLength (there is no per-day intensity array in the history GET
+/// response, so the bar is a single-color proportional fill rather than
+/// fabricated per-day colors), and a "Cycle: N days" chip.
+class _RecentPeriodCard extends StatelessWidget {
   final _PeriodEntry entry;
-  const _PastPeriodRow({required this.entry});
+  const _RecentPeriodCard({required this.entry});
 
   @override
   Widget build(BuildContext context) {
@@ -1771,29 +1737,50 @@ class _PastPeriodRow extends StatelessWidget {
     final s = entry.startDate, e = entry.endDate;
     final label =
         '${months[s.month-1]} ${s.day} – ${months[e.month-1]} ${e.day}, ${e.year}';
+    final tag = entry.cycleNumber != null
+        ? '${entry.mensesLength} days · Cycle ${entry.cycleNumber}'
+        : '${entry.mensesLength} days';
 
-    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Container(
-        width: 36, height: 36,
-        decoration: BoxDecoration(
-            color: const Color(0xFFFF6B6B).withOpacity(0.1),
-            borderRadius: BorderRadius.circular(10)),
-        child: const Icon(Icons.water_drop_outlined, color: Color(0xFFFF6B6B), size: 18),
-      ),
-      const SizedBox(width: 12),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: Text(label, style: const TextStyle(fontSize: 13,
-              fontWeight: FontWeight.w700, color: AppColors.textDark))),
-          if (entry.cycleNumber != null)
-            Text('Cycle ${entry.cycleNumber}',
-                style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceWhite,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 14.5,
+              fontWeight: FontWeight.w800, color: AppColors.textDark))),
+          Text(tag, style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
         ]),
-        const SizedBox(height: 2),
-        Text('${entry.mensesLength} days',
-            style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: SizedBox(
+            height: 8,
+            child: Row(children: List.generate(
+              entry.mensesLength.clamp(1, 10),
+              (i) => Expanded(
+                child: Container(
+                  margin: EdgeInsets.only(right: i < entry.mensesLength - 1 ? 2 : 0),
+                  color: const Color(0xFFE0468B),
+                ),
+              ),
+            )),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+              color: AppColors.surfaceLight, borderRadius: BorderRadius.circular(20)),
+          child: Text('Cycle: ${entry.cycleLength ?? entry.mensesLength} days',
+              style: const TextStyle(fontSize: 11.5, color: AppColors.textMedium,
+                  fontWeight: FontWeight.w600)),
+        ),
         if (entry.hasOvulationPeak) ...[
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
@@ -1805,9 +1792,8 @@ class _PastPeriodRow extends StatelessWidget {
                     color: AppColors.riskLow)),
           ),
         ],
-      ])),
-      const Icon(Icons.chevron_right, size: 16, color: AppColors.textMedium),
-    ]);
+      ]),
+    );
   }
 }
 

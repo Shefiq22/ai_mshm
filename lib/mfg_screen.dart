@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 
@@ -11,9 +12,21 @@ class MfgScreen extends StatefulWidget {
 
 class _MfgScreenState extends State<MfgScreen> {
   bool _showResults = false;
+  bool _isMale = false;
 
   // zone index -> score (0-4)
   final Map<int, int> _scores = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSex();
+  }
+
+  Future<void> _loadSex() async {
+    final p = await SharedPreferences.getInstance();
+    if (mounted) setState(() => _isMale = p.getString('user_sex') == 'male');
+  }
 
   static const _zones = [
     _Zone('Upper Lip',      'Above the lip, below the nose',       '👄'),
@@ -30,6 +43,10 @@ class _MfgScreenState extends State<MfgScreen> {
   int get _total => _scores.values.fold(0, (a, b) => a + b);
 
   String get _interpretation {
+    if (_isMale) {
+      if (_total == 0) return 'Baseline';
+      return 'Track Trend';
+    }
     if (_total < 8) return 'Normal';
     if (_total < 15) return 'Mild';
     if (_total < 20) return 'Moderate';
@@ -37,6 +54,10 @@ class _MfgScreenState extends State<MfgScreen> {
   }
 
   Color get _interpretationColor {
+    if (_isMale) {
+      if (_total == 0) return AppColors.riskLow;
+      return AppColors.warningAmber;
+    }
     if (_total < 8) return AppColors.riskLow;
     if (_total < 15) return AppColors.warningAmber;
     return AppColors.riskHigh;
@@ -123,13 +144,13 @@ class _MfgScreenState extends State<MfgScreen> {
               color: AppColors.textDark),
           onPressed: () => Navigator.pop(context)),
         titleSpacing: 0,
-        title: const Column(crossAxisAlignment: CrossAxisAlignment.start,
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Hirsutism Score', style: TextStyle(
+            Text(_isMale ? 'Androgenic Hair Pattern' : 'Hirsutism Score', style: const TextStyle(
               color: AppColors.textDark, fontSize: 17,
               fontWeight: FontWeight.w700)),
-            Text('Modified Ferriman-Gallwey (mFG) Assessment',
-              style: TextStyle(fontSize: 12,
+            Text(_isMale ? 'Modified Ferriman-Gallwey (mFG) Assessment' : 'Modified Ferriman-Gallwey (mFG) Assessment',
+              style: const TextStyle(fontSize: 12,
                   color: AppColors.textMedium)),
           ]),
       ),
@@ -193,16 +214,18 @@ class _MfgScreenState extends State<MfgScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                     color: AppColors.primary.withOpacity(0.15))),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.info_outline, size: 16,
+                  const Icon(Icons.info_outline, size: 16,
                       color: AppColors.primary),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Expanded(child: Text(
-                    'Rate each body zone from 0 (no terminal hair) to 4 '
-                    '(dense/dark coverage). A total score ≥ 8 suggests '
-                    'clinical hirsutism.',
+                    _isMale
+                        ? 'In men, this is a tracking tool for androgenic hair pattern. Compare against your personal baseline over time; no universal "hirsutism" cutoff applies.'
+                        : 'Rate each body zone from 0 (no terminal hair) to 4 '
+                          '(dense/dark coverage). A total score ≥ 8 suggests '
+                          'clinical hirsutism.',
                     style: AppTextStyles.cardSubtitle)),
                 ])),
 
@@ -330,16 +353,18 @@ class _MfgScreenState extends State<MfgScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                     color: AppColors.primary.withOpacity(0.15))),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.info_outline, size: 16,
+                  const Icon(Icons.info_outline, size: 16,
                       color: AppColors.primary),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Expanded(child: Text(
-                    'Rate each body zone from 0 (no terminal hair) to 4 '
-                    '(dense/dark coverage). A total score ≥ 8 suggests '
-                    'clinical hirsutism.',
+                    _isMale
+                        ? 'In men, this is a tracking tool for androgenic hair pattern. Compare against your personal baseline over time; no universal "hirsutism" cutoff applies.'
+                        : 'Rate each body zone from 0 (no terminal hair) to 4 '
+                          '(dense/dark coverage). A total score ≥ 8 suggests '
+                          'clinical hirsutism.',
                     style: AppTextStyles.cardSubtitle)),
                 ])),
 

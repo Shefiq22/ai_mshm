@@ -8,6 +8,7 @@ import 'api_service.dart';
 import 'app_theme.dart';
 import 'routes.dart';
 import 'splash.dart';
+import 'update_gate.dart';
 import 'welcome.dart';
 import 'login.dart';
 import 'signup.dart';
@@ -21,7 +22,6 @@ import 'weekly_tools.dart';
 import 'weekly_tools_results_screen.dart';
 import 'clinical_screens.dart';
 import 'risk_screens.dart';
-import 'referral_pdf.dart';
 import 'profile.dart';
 import 'data_privacy.dart';
 import 'connected_devices.dart';
@@ -52,9 +52,24 @@ class MyApp extends StatelessWidget {
       title: 'AIMHER Health',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      // Clamp OS text scaling so large accessibility fonts can't blow up
+      // dashboard cards into RenderFlex overflows on small phones.
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: mq.textScaler.clamp(
+              minScaleFactor: 0.9,
+              maxScaleFactor: 1.15,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       initialRoute: AppRoutes.splash,
       routes: {
         AppRoutes.splash:                  (_) => const SplashScreen(),
+        AppRoutes.updateGate:              (_) => const UpdateGateScreen(),
         AppRoutes.welcome:                 (_) => const WelcomeScreen(),
         AppRoutes.login:                   (_) => const LoginScreen(),
         AppRoutes.signup:                  (_) => const SignupScreen(),
@@ -82,8 +97,6 @@ class MyApp extends StatelessWidget {
         AppRoutes.riskTrend:               (_) => const RiskTrendScreen(),
         AppRoutes.shapDetail:              (_) => const ShapDetailScreen(),
         AppRoutes.triageNoLabs:            (_) => const TriageNoLabsScreen(),
-        AppRoutes.referral:                (_) => const ReferralScreen(),
-        AppRoutes.clinicalPdf:             (_) => const ClinicalPdfScreen(),
         AppRoutes.profile:                 (_) => const ProfileScreen(),
         AppRoutes.sensor:                  (_) => const RppgSensorScreen(),
         AppRoutes.chat:                    (_) => const ConversationsListScreen(),
@@ -94,7 +107,7 @@ class MyApp extends StatelessWidget {
         AppRoutes.devices:                 (_) => const ConnectedDevicesScreen(),
 
         // ── Stub screens (not yet implemented) ──────────────────────────────
-        AppRoutes.diseasePrediction: (_) => const _StubScreen(title: 'Disease Prediction'),
+        AppRoutes.healthConditionPrediction: (_) => const _StubScreen(title: 'Health Conditions Risk Status'),
         AppRoutes.clinicianLogin:    (_) => const _StubScreen(title: 'Clinician Login'),
         AppRoutes.clinicianPanel:    (_) => const _StubScreen(title: 'Clinician Panel'),
         AppRoutes.patientDetail:     (_) => const _StubScreen(title: 'Patient Detail'),

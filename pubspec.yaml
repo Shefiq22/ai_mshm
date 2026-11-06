@@ -1,8 +1,7 @@
 name: ai_mshm
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.0.3+4
-
+version: 1.0.15+15
 environment:
   sdk: '>=3.3.3 <4.0.0'
 
@@ -22,6 +21,7 @@ dependencies:
   timezone: ^0.9.4
 
   permission_handler: ^11.3.1
+  shorebird_code_push: ^2.0.7
 
 dev_dependencies:
   flutter_test:

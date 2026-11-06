@@ -13,15 +13,16 @@ class ApiService {
       'https://ai-mshm-backend-d47t.onrender.com/api/v1';
   static const Duration _timeout = Duration(seconds: 90);
 
-  static const _storage  = FlutterSecureStorage();
-  static const _kAccess  = 'access_token';
+  static const _storage = FlutterSecureStorage();
+  static const _kAccess = 'access_token';
   static const _kRefresh = 'refresh_token';
 
-  static Future<String?> getAccessToken()  async => _storage.read(key: _kAccess);
-  static Future<String?> getRefreshToken() async => _storage.read(key: _kRefresh);
+  static Future<String?> getAccessToken() async => _storage.read(key: _kAccess);
+  static Future<String?> getRefreshToken() async =>
+      _storage.read(key: _kRefresh);
 
   static Future<void> _saveTokens(String access, String refresh) async {
-    await _storage.write(key: _kAccess,  value: access);
+    await _storage.write(key: _kAccess, value: access);
     await _storage.write(key: _kRefresh, value: refresh);
   }
 
@@ -47,6 +48,7 @@ class ApiService {
       'last_completed_at_focus',
       'mood_check_today',
       'male_hair_pattern_history',
+      'hrv_history',
     ]) {
       await prefs.remove(key);
     }
@@ -59,7 +61,7 @@ class ApiService {
   static Future<Map<String, String>> _authHeaders() async {
     final token = await getAccessToken();
     return {
-      'Content-Type':  'application/json',
+      'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
     };
   }
@@ -92,9 +94,8 @@ class ApiService {
 
   static Future<void> wakeUp() async {
     try {
-      final r = await http
-          .get(Uri.parse('$_base/auth/login/'))
-          .timeout(_timeout);
+      final r =
+          await http.get(Uri.parse('$_base/auth/login/')).timeout(_timeout);
       debugPrint('>>> wakeUp: ${r.statusCode}');
     } catch (e) {
       debugPrint('>>> wakeUp error: $e');
@@ -135,62 +136,83 @@ class ApiService {
   // ── authed HTTP wrappers ──────────────────────────────────────────────────
 
   static Future<http.Response> _authedGet(String path) => _withRetry(() async {
-    var h = await _authHeaders();
-    var r = await http.get(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
-    if (r.statusCode == 401) {
-      if (await refreshToken()) {
-        h = await _authHeaders();
-        r = await http.get(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
-      } else { await clearTokens(); }
-    }
-    return r;
-  });
+        var h = await _authHeaders();
+        var r = await http
+            .get(Uri.parse('$_base$path'), headers: h)
+            .timeout(_timeout);
+        if (r.statusCode == 401) {
+          if (await refreshToken()) {
+            h = await _authHeaders();
+            r = await http
+                .get(Uri.parse('$_base$path'), headers: h)
+                .timeout(_timeout);
+          } else {
+            await clearTokens();
+          }
+        }
+        return r;
+      });
 
   static Future<http.Response> _authedPost(
-      String path, Map<String, dynamic> body) => _withRetry(() async {
-    var h = await _authHeaders();
-    var r = await http
-        .post(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
-        .timeout(_timeout);
-    if (r.statusCode == 401) {
-      if (await refreshToken()) {
-        h = await _authHeaders();
-        r = await http
+          String path, Map<String, dynamic> body) =>
+      _withRetry(() async {
+        var h = await _authHeaders();
+        var r = await http
             .post(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
-      } else { await clearTokens(); }
-    }
-    return r;
-  });
+        if (r.statusCode == 401) {
+          if (await refreshToken()) {
+            h = await _authHeaders();
+            r = await http
+                .post(Uri.parse('$_base$path'),
+                    headers: h, body: jsonEncode(body))
+                .timeout(_timeout);
+          } else {
+            await clearTokens();
+          }
+        }
+        return r;
+      });
 
   static Future<http.Response> _authedPatch(
-      String path, Map<String, dynamic> body) => _withRetry(() async {
-    var h = await _authHeaders();
-    var r = await http
-        .patch(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
-        .timeout(_timeout);
-    if (r.statusCode == 401) {
-      if (await refreshToken()) {
-        h = await _authHeaders();
-        r = await http
+          String path, Map<String, dynamic> body) =>
+      _withRetry(() async {
+        var h = await _authHeaders();
+        var r = await http
             .patch(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
-      } else { await clearTokens(); }
-    }
-    return r;
-  });
+        if (r.statusCode == 401) {
+          if (await refreshToken()) {
+            h = await _authHeaders();
+            r = await http
+                .patch(Uri.parse('$_base$path'),
+                    headers: h, body: jsonEncode(body))
+                .timeout(_timeout);
+          } else {
+            await clearTokens();
+          }
+        }
+        return r;
+      });
 
-  static Future<http.Response> _authedDelete(String path) => _withRetry(() async {
-    var h = await _authHeaders();
-    var r = await http.delete(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
-    if (r.statusCode == 401) {
-      if (await refreshToken()) {
-        h = await _authHeaders();
-        r = await http.delete(Uri.parse('$_base$path'), headers: h).timeout(_timeout);
-      } else { await clearTokens(); }
-    }
-    return r;
-  });
+  static Future<http.Response> _authedDelete(String path) =>
+      _withRetry(() async {
+        var h = await _authHeaders();
+        var r = await http
+            .delete(Uri.parse('$_base$path'), headers: h)
+            .timeout(_timeout);
+        if (r.statusCode == 401) {
+          if (await refreshToken()) {
+            h = await _authHeaders();
+            r = await http
+                .delete(Uri.parse('$_base$path'), headers: h)
+                .timeout(_timeout);
+          } else {
+            await clearTokens();
+          }
+        }
+        return r;
+      });
 
   // ── AUTH ──────────────────────────────────────────────────────────────────
 
@@ -201,15 +223,19 @@ class ApiService {
     required String confirmPassword,
     String role = 'patient',
   }) async {
-    final r = await http.post(
-      Uri.parse('$_base/auth/register/'),
-      headers: _json,
-      body: jsonEncode({
-        'full_name': fullName, 'email': email,
-        'password': password, 'confirm_password': confirmPassword,
-        'role': role,
-      }),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/register/'),
+          headers: _json,
+          body: jsonEncode({
+            'full_name': fullName,
+            'email': email,
+            'password': password,
+            'confirm_password': confirmPassword,
+            'role': role,
+          }),
+        )
+        .timeout(_timeout);
     debugPrint('>>> register: ${r.statusCode} ${r.body}');
     return _decode(r);
   }
@@ -231,11 +257,13 @@ class ApiService {
     // documented single-field schema and mirrors what the web app's single
     // login input almost certainly does.
     final body = {'email': email, 'password': password};
-    final r = await http.post(
-      Uri.parse('$_base/auth/login/'),
-      headers: _json,
-      body: jsonEncode(body),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/login/'),
+          headers: _json,
+          body: jsonEncode(body),
+        )
+        .timeout(_timeout);
     debugPrint('>>> login: ${r.statusCode} ${r.body}');
     final decoded = _decode(r);
     if (r.statusCode == 200 && isSuccess(decoded)) {
@@ -249,11 +277,13 @@ class ApiService {
     final refresh = await getRefreshToken();
     if (refresh == null) return false;
     try {
-      final r = await http.post(
-        Uri.parse('$_base/auth/token/refresh/'),
-        headers: _json,
-        body: jsonEncode({'refresh': refresh}),
-      ).timeout(_timeout);
+      final r = await http
+          .post(
+            Uri.parse('$_base/auth/token/refresh/'),
+            headers: _json,
+            body: jsonEncode({'refresh': refresh}),
+          )
+          .timeout(_timeout);
       if (r.statusCode == 200) {
         final decoded = jsonDecode(r.body) as Map<String, dynamic>;
         await _storage.write(key: _kAccess, value: decoded['access'] as String);
@@ -267,31 +297,37 @@ class ApiService {
 
   /// POST /auth/verify-email/
   static Future<Map<String, dynamic>> verifyEmail(String token) async {
-    final r = await http.post(
-      Uri.parse('$_base/auth/verify-email/'),
-      headers: _json,
-      body: jsonEncode({'token': token}),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/verify-email/'),
+          headers: _json,
+          body: jsonEncode({'token': token}),
+        )
+        .timeout(_timeout);
     return _decode(r);
   }
 
   /// POST /auth/resend-verification/
   static Future<Map<String, dynamic>> resendVerification(String email) async {
-    final r = await http.post(
-      Uri.parse('$_base/auth/resend-verification/'),
-      headers: _json,
-      body: jsonEncode({'email': email}),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/resend-verification/'),
+          headers: _json,
+          body: jsonEncode({'email': email}),
+        )
+        .timeout(_timeout);
     return _decode(r);
   }
 
   /// POST /auth/forgot-password/
   static Future<Map<String, dynamic>> forgotPassword(String email) async {
-    final r = await http.post(
-      Uri.parse('$_base/auth/forgot-password/'),
-      headers: _json,
-      body: jsonEncode({'email': email}),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/forgot-password/'),
+          headers: _json,
+          body: jsonEncode({'email': email}),
+        )
+        .timeout(_timeout);
     return _decode(r);
   }
 
@@ -301,14 +337,17 @@ class ApiService {
     required String password,
     required String confirmPassword,
   }) async {
-    final r = await http.post(
-      Uri.parse('$_base/auth/reset-password/'),
-      headers: _json,
-      body: jsonEncode({
-        'token': token, 'password': password,
-        'confirm_password': confirmPassword,
-      }),
-    ).timeout(_timeout);
+    final r = await http
+        .post(
+          Uri.parse('$_base/auth/reset-password/'),
+          headers: _json,
+          body: jsonEncode({
+            'token': token,
+            'password': password,
+            'confirm_password': confirmPassword,
+          }),
+        )
+        .timeout(_timeout);
     return _decode(r);
   }
 
@@ -318,7 +357,7 @@ class ApiService {
 
   /// PATCH /auth/me/
   static Future<Map<String, dynamic>> updateProfile(
-      {required String fullName}) async =>
+          {required String fullName}) async =>
       _decode(await _authedPatch('/auth/me/', {'full_name': fullName}));
 
   /// POST /auth/me/change-password/
@@ -406,12 +445,12 @@ class ApiService {
 
   /// POST /checkin/morning/<session_id>/
   static Future<Map<String, dynamic>> saveMorningCheckinData(
-      String sessionId, Map<String, dynamic> data) async =>
+          String sessionId, Map<String, dynamic> data) async =>
       _decode(await _authedPost('/checkin/morning/$sessionId/', data));
 
   /// POST /checkin/evening/<session_id>/
   static Future<Map<String, dynamic>> saveEveningCheckinData(
-      String sessionId, Map<String, dynamic> data) async =>
+          String sessionId, Map<String, dynamic> data) async =>
       _decode(await _authedPost('/checkin/evening/$sessionId/', data));
 
   /// POST /checkin/session/<session_id>/autosave/
@@ -420,35 +459,41 @@ class ApiService {
 
   /// POST /checkin/session/<session_id>/submit/
   static Future<Map<String, dynamic>> submitCheckinSession(
-      String sessionId) async =>
+          String sessionId) async =>
       _decode(await _authedPost('/checkin/session/$sessionId/submit/', {}));
 
   /// POST /checkin/hrv/
   static Future<Map<String, dynamic>> submitHrvData(
-      Map<String, dynamic> hrvData) async =>
+          Map<String, dynamic> hrvData) async =>
       _decode(await _authedPost('/checkin/hrv/', hrvData));
 
   /// GET /checkin/summary/<summary_date>/
   static Future<Map<String, dynamic>> getCheckinSummary(
-      String summaryDate) async =>
+          String summaryDate) async =>
       _decode(await _authedGet('/checkin/summary/$summaryDate/'));
 
   // ── rPPG / HRV ────────────────────────────────────────────────────────────
 
   /// POST /rppg/session
+  ///
+  /// `meanTemp` / `meanEda` are optional because a phone camera cannot
+  /// measure skin temperature or electrodermal activity — sending invented
+  /// values made those metrics look random on the dashboard.
   static Future<Map<String, dynamic>> logRppgSession({
     required double rmssd,
-    required double meanTemp,
-    required double meanEda,
+    double? meanTemp,
+    double? meanEda,
     double? asi,
     required String sessionType,
     String? sessionQuality,
   }) async {
     final body = <String, dynamic>{
-      'rmssd': rmssd, 'mean_temp': meanTemp,
-      'mean_eda': meanEda, 'session_type': sessionType,
+      'rmssd': rmssd,
+      'session_type': sessionType,
     };
-    if (asi            != null) body['asi']             = asi;
+    if (meanTemp != null) body['mean_temp'] = meanTemp;
+    if (meanEda != null) body['mean_eda'] = meanEda;
+    if (asi != null) body['asi'] = asi;
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
     final r = await _authedPost('/rppg/session', body);
     debugPrint('>>> logRppgSession: ${r.statusCode} ${r.body}');
@@ -496,6 +541,39 @@ class ApiService {
     return _decode(r);
   }
 
+  /// POST /rppg-v8/session — raw physiological metrics from a passive
+  /// sensing capture. The V8 model requires all of these fields.
+  static Future<Map<String, dynamic>> logRppgV8Session({
+    required double rmssd,
+    required double hf,
+    required double lfHfRatio,
+    required double heartRate,
+    required double hrv,
+    required double estimatedSpo2,
+    required double skinTemperature,
+    required double meanEda,
+    required double meanTemp,
+    String sessionType = 'checkin',
+    String? sessionQuality,
+  }) async {
+    final body = <String, dynamic>{
+      'rmssd': rmssd,
+      'hf': hf,
+      'lf_hf_ratio': lfHfRatio,
+      'heart_rate': heartRate,
+      'hrv': hrv,
+      'estimated_spo2': estimatedSpo2,
+      'skin_temperature': skinTemperature,
+      'mean_eda': meanEda,
+      'mean_temp': meanTemp,
+      'session_type': sessionType,
+    };
+    if (sessionQuality != null) body['session_quality'] = sessionQuality;
+    final r = await _authedPost('/rppg-v8/session', body);
+    debugPrint('>>> logRppgV8Session: ${r.statusCode} ${r.body}');
+    return _decode(r);
+  }
+
   /// POST /rppg-v8/predict — regression scores + mood classification
   static Future<Map<String, dynamic>> predictRppgV8() async {
     final r = await _authedPost('/rppg-v8/predict', {});
@@ -521,9 +599,8 @@ class ApiService {
           sessionsData = (raw['sessions'] as List?) ?? [];
         }
       }
-      final sessions = sessionsData
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList();
+      final sessions =
+          sessionsData.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
       Map<String, dynamic>? regression;
       Map<String, dynamic>? moodCheck;
@@ -540,13 +617,14 @@ class ApiService {
         // Passive Sensing" card — all 10 metrics (Mood Check, Focus &
         // Memory, Sleep Quality, Mental Wellness, Infertility, Heart
         // Failure, Chronic Stress, Type 2 Diabetes, Metabolic Syndrome,
-        // Cardiovascular Disease) — is built entirely from
+        // Cardiovascular Health Condition) — is built entirely from
         // regression[key].ensemble, already on a 0-100 scale. Verified
         // value-for-value against the web screenshots.
         regression = pData['regression'] as Map<String, dynamic>?;
         moodCheck = pData['mood_check'] as Map<String, dynamic>?;
-        latestSessionMetrics = pData['latest_session'] as Map<String, dynamic>?
-            ?? pData['session'] as Map<String, dynamic>?;
+        latestSessionMetrics =
+            pData['latest_session'] as Map<String, dynamic>? ??
+                pData['session'] as Map<String, dynamic>?;
         nSessions = pData['nSessions'] as int? ?? 0;
       } else {
         debugPrint('>>> predictRppgV8 FAILED: $predictRes');
@@ -597,8 +675,8 @@ class ApiService {
   /// POST /predictions/escalate/mood/
   static Future<Map<String, dynamic>> escalateMood(
       Map<String, dynamic> predictions) async {
-    final r = await _authedPost('/predictions/escalate/mood/',
-        {'predictions': predictions});
+    final r = await _authedPost(
+        '/predictions/escalate/mood/', {'predictions': predictions});
     debugPrint('>>> escalateMood: ${r.statusCode}');
     return _decode(r);
   }
@@ -608,7 +686,7 @@ class ApiService {
       Map<String, dynamic> predictions,
       Map<String, bool> criterionFlags) async {
     final r = await _authedPost('/predictions/escalate/menstrual/', {
-      'predictions':     predictions,
+      'predictions': predictions,
       'criterion_flags': criterionFlags,
     });
     debugPrint('>>> escalateMenstrual: ${r.statusCode}');
@@ -618,8 +696,8 @@ class ApiService {
   /// POST /predictions/escalate/rppg/
   static Future<Map<String, dynamic>> escalateRppg(
       Map<String, dynamic> predictions) async {
-    final r = await _authedPost('/predictions/escalate/rppg/',
-        {'predictions': predictions});
+    final r = await _authedPost(
+        '/predictions/escalate/rppg/', {'predictions': predictions});
     debugPrint('>>> escalateRppg: ${r.statusCode}');
     return _decode(r);
   }
@@ -637,10 +715,10 @@ class ApiService {
   }) async {
     final body = <String, dynamic>{
       'period_start_date': periodStartDate,
-      'period_end_date':   periodEndDate,
-      'bleeding_scores':   bleedingScores,
+      'period_end_date': periodEndDate,
+      'bleeding_scores': bleedingScores,
       'has_ovulation_peak': hasOvulationPeak,
-      'unusual_bleeding':  unusualBleeding,
+      'unusual_bleeding': unusualBleeding,
     };
     if (rppgOvulationDay != null) body['rppg_ovulation_day'] = rppgOvulationDay;
     final r = await _authedPost('/menstrual/log-cycle', body);
@@ -681,70 +759,99 @@ class ApiService {
 
   /// POST /mood/log/phq4
   static Future<Map<String, dynamic>> logPHQ4({
-    required int item1, required int item2,
-    required int item3, required int item4,
+    required int item1,
+    required int item2,
+    required int item3,
+    required int item4,
     required String logDate,
   }) async =>
       _decode(await _authedPost('/mood/log/phq4', {
-        'phq4_item1': item1, 'phq4_item2': item2,
-        'phq4_item3': item3, 'phq4_item4': item4,
+        'phq4_item1': item1,
+        'phq4_item2': item2,
+        'phq4_item3': item3,
+        'phq4_item4': item4,
         'log_date': logDate,
       }));
 
   /// POST /mood/log/affect
   static Future<Map<String, dynamic>> logAffect({
-    required int valence, required int arousal, required String logDate,
+    required int valence,
+    required int arousal,
+    required String logDate,
   }) async =>
       _decode(await _authedPost('/mood/log/affect', {
-        'affect_valence': valence, 'affect_arousal': arousal, 'log_date': logDate,
+        'affect_valence': valence,
+        'affect_arousal': arousal,
+        'log_date': logDate,
       }));
 
   /// POST /mood/log/focus
   static Future<Map<String, dynamic>> logFocus({
-    required int focusScore, required int memoryScore,
-    required int mentalFatigue, required String logDate,
+    required int focusScore,
+    required int memoryScore,
+    required int mentalFatigue,
+    required String logDate,
   }) async {
     final body = {
-      'focus_score': focusScore, 'memory_score': memoryScore,
-      'mental_fatigue': mentalFatigue, 'log_date': logDate,
+      'focus_score': focusScore,
+      'memory_score': memoryScore,
+      'mental_fatigue': mentalFatigue,
+      'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/focus', body);
     debugPrint('>>> POST /mood/log/focus body: $body');
-    debugPrint('>>> POST /mood/log/focus status: ${r.statusCode} body: ${r.body}');
+    debugPrint(
+        '>>> POST /mood/log/focus status: ${r.statusCode} body: ${r.body}');
     return _decode(r);
   }
 
   /// POST /mood/log/sleep
   static Future<Map<String, dynamic>> logSleep({
-    required int sleepQuality, required double hoursSlept, required String logDate,
+    required int sleepQuality,
+    required double hoursSlept,
+    required String logDate,
   }) async {
     final body = {
-      'sleep_quality': sleepQuality, 'hours_slept': hoursSlept, 'log_date': logDate,
+      'sleep_quality': sleepQuality,
+      'hours_slept': hoursSlept,
+      'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/sleep', body);
     debugPrint('>>> POST /mood/log/sleep body: $body');
-    debugPrint('>>> POST /mood/log/sleep status: ${r.statusCode} body: ${r.body}');
+    debugPrint(
+        '>>> POST /mood/log/sleep status: ${r.statusCode} body: ${r.body}');
     return _decode(r);
   }
 
   /// POST /mood/log/complete
   static Future<Map<String, dynamic>> logCompleteMood({
-    required int phq4Item1, required int phq4Item2,
-    required int phq4Item3, required int phq4Item4,
-    required int affectValence, required int affectArousal,
-    required int focusScore, required int memoryScore,
-    required int mentalFatigue, required int sleepSatisfaction,
+    required int phq4Item1,
+    required int phq4Item2,
+    required int phq4Item3,
+    required int phq4Item4,
+    required int affectValence,
+    required int affectArousal,
+    required int focusScore,
+    required int memoryScore,
+    required int mentalFatigue,
+    required int sleepSatisfaction,
     required double hoursSlept,
     String? cyclePhase,
     required String logDate,
   }) async {
     final body = <String, dynamic>{
-      'phq4_item1': phq4Item1, 'phq4_item2': phq4Item2,
-      'phq4_item3': phq4Item3, 'phq4_item4': phq4Item4,
-      'affect_valence': affectValence, 'affect_arousal': affectArousal,
-      'focus_score': focusScore, 'memory_score': memoryScore,
-      'mental_fatigue': mentalFatigue, 'sleep_satisfaction': sleepSatisfaction,
-      'hours_slept': hoursSlept, 'log_date': logDate,
+      'phq4_item1': phq4Item1,
+      'phq4_item2': phq4Item2,
+      'phq4_item3': phq4Item3,
+      'phq4_item4': phq4Item4,
+      'affect_valence': affectValence,
+      'affect_arousal': affectArousal,
+      'focus_score': focusScore,
+      'memory_score': memoryScore,
+      'mental_fatigue': mentalFatigue,
+      'sleep_satisfaction': sleepSatisfaction,
+      'hours_slept': hoursSlept,
+      'log_date': logDate,
     };
     if (cyclePhase != null) body['cycle_phase'] = cyclePhase;
     return _decode(await _authedPost('/mood/log/complete', body));
@@ -899,8 +1006,7 @@ class ApiService {
   static Future<Map<String, dynamic>> sendPHCMessage(
       String conversationId, String message) async {
     final r = await _authedPost(
-        '/chat/patient-conversations/$conversationId/send/',
-        {'body': message});
+        '/chat/patient-conversations/$conversationId/send/', {'body': message});
     return _decode(r);
   }
 
@@ -908,7 +1014,7 @@ class ApiService {
 
   /// GET /notifications/  or  /notifications/?unread_only=true
   static Future<Map<String, dynamic>> getNotifications(
-      {bool unreadOnly = false}) async =>
+          {bool unreadOnly = false}) async =>
       _decode(await _authedGet(
           unreadOnly ? '/notifications/?unread_only=true' : '/notifications/'));
 
@@ -949,7 +1055,8 @@ class ApiService {
     required String description,
   }) async {
     final body = <String, dynamic>{
-      'request_type': requestType, 'description': description,
+      'request_type': requestType,
+      'description': description,
     };
     if (requestedHcc != null && requestedHcc.isNotEmpty) {
       body['requested_hcc'] = requestedHcc;
@@ -973,7 +1080,7 @@ class ApiService {
 
   /// PATCH /settings/notifications/
   static Future<Map<String, dynamic>> updateNotificationSettings(
-      Map<String, dynamic> body) async =>
+          Map<String, dynamic> body) async =>
       _decode(await _authedPatch('/settings/notifications/', body));
 
   /// GET /settings/privacy/
@@ -982,7 +1089,7 @@ class ApiService {
 
   /// PATCH /settings/privacy/
   static Future<Map<String, dynamic>> updatePrivacySettings(
-      Map<String, dynamic> body) async =>
+          Map<String, dynamic> body) async =>
       _decode(await _authedPatch('/settings/privacy/', body));
 
   /// GET /settings/devices/
@@ -1027,7 +1134,7 @@ class ApiService {
   // web's buckets are inclusive on round-number boundaries (0-20 Minimal,
   // 21-40 Mild, 41-60 Moderate, 61-80 Severe, 81-100 Extreme), so the
   // thresholds below are bumped by 0.01 to match — this is what fixes the
-  // "Cardiovascular Disease shows Mild at 20% on mobile but Minimal on
+  // "Cardiovascular Health Condition shows Mild at 20% on mobile but Minimal on
   // web" mismatch.
   static String getSeverityLevel(double riskScore) {
     if (riskScore <= 0.20) return 'Minimal';
@@ -1039,12 +1146,18 @@ class ApiService {
 
   static Color getSeverityColor(String severity) {
     switch (severity) {
-      case 'Minimal': return AppColors.riskLow;
-      case 'Mild':    return AppColors.riskLow;
-      case 'Moderate': return AppColors.warningAmber;
-      case 'Severe':  return AppColors.riskHigh;
-      case 'Extreme': return AppColors.riskCritical;
-      default:        return Colors.grey;
+      case 'Minimal':
+        return AppColors.riskLow;
+      case 'Mild':
+        return AppColors.riskLow;
+      case 'Moderate':
+        return AppColors.warningAmber;
+      case 'Severe':
+        return AppColors.riskHigh;
+      case 'Extreme':
+        return AppColors.riskCritical;
+      default:
+        return Colors.grey;
     }
   }
 

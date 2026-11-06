@@ -89,10 +89,16 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   // Capture
   Timer? _captureTimer;
   int    _captureSeconds = 0;
-  static const int _targetSeconds = 120; // 2-min baseline
+  static const int _targetSeconds = 60; // 1-min baseline
 
   double _sigQualityPct  = 0;
   int    _sigFrameCount  = 0;
+
+  // Rolling signal-quality samples — the final verdict averages these.
+  final List<double> _qualitySamples = [];
+  double get _avgQuality => _qualitySamples.isEmpty
+      ? 0
+      : _qualitySamples.reduce((a, b) => a + b) / _qualitySamples.length;
 
   // Results
   double _rmssd    = 0;
@@ -100,8 +106,6 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   double _lfHf     = 0;
   double _hr       = 0;
   double _asi      = 0;
-  double _meanTemp = 36.5;
-  double _meanEda  = 2.0;
   String _quality  = 'poor';
   int    _retakeCount = 0;
   static const int _maxRetakes = 2;
@@ -297,7 +301,9 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         _frameTsMs.add(DateTime.now().millisecondsSinceEpoch);
         _sigFrameCount++;
         if (_sigFrameCount % 30 == 0 && mounted) {
-          setState(() => _sigQualityPct = _estSigQuality());
+          final q = _estSigQuality();
+          _qualitySamples.add(q);
+          setState(() => _sigQualityPct = q);
         }
       }
       if (_rppgPhase == 'ready' && mounted) setState(() {});
@@ -325,6 +331,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
 
   void _beginCapture() {
     _greenSig.clear(); _redSig.clear(); _frameTsMs.clear();
+    _qualitySamples.clear();
     _sigFrameCount = 0; _sigQualityPct = 0;
     setState(() { _rppgPhase = 'capturing'; _captureSeconds = 0; });
     _captureTimer?.cancel();
@@ -347,7 +354,6 @@ class _OnboardingFlowState extends State<OnboardingFlow>
       if (_greenSig.length < 60) {
         _rmssd = 0; _sdnn = 0; _lfHf = 1.5;
         _hr = 0; _asi = 1.0; _quality = 'poor';
-        _meanTemp = _estSkinTemp(); _meanEda = _estEda();
         if (mounted) setState(() => _rppgPhase = 'results');
         return;
       }
@@ -355,15 +361,14 @@ class _OnboardingFlowState extends State<OnboardingFlow>
       final filt    = _bandpass(_greenSig, fs);
       final norm    = _normalise(filt);
       final peaks   = _detectPeaks(norm, fs);
-      final rr      = _peaksToRr(peaks, fs);
+      final rawRr   = _peaksToRr(peaks, fs);
+      final rr      = _cleanRr(rawRr);
       _rmssd    = _calcRmssd(rr);
       _sdnn     = _calcSdnn(rr);
       _lfHf     = _calcLfHf(rr, fs);
       _hr       = _calcHr(rr);
       _asi      = _calcAsi(_rmssd, _sdnn, _lfHf);
-      _meanTemp = _estSkinTemp();
-      _meanEda  = _estEda();
-      _quality  = _rmssd >= 15 ? 'good' : 'poor';
+      _quality  = _assessQuality(rawRr, rr, fs);
     } catch (_) { _quality = 'poor'; }
     if (mounted) setState(() => _rppgPhase = 'results');
   }
@@ -392,9 +397,9 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     if (_rppgSaving) return;
     setState(() { _rppgSaving = true; _rppgSaveError = null; });
     try {
-      // 1. Log the rPPG session
+      // 1. Log the rPPG session (temperature/EDA are not camera-measurable)
       await ApiService.logRppgSession(
-        rmssd: _rmssd, meanTemp: _meanTemp, meanEda: _meanEda,
+        rmssd: _rmssd,
         asi: _asi, sessionType: 'baseline', sessionQuality: _quality,
       );
       // 2. Trigger rPPG predictions
@@ -518,21 +523,48 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         .clamp(0.0, 1.58);
   }
 
-  double _estSkinTemp() {
-    if (_redSig.isEmpty) return 36.5;
-    final mR = _redSig.reduce((a, b) => a + b) / _redSig.length;
-    return (35.5 + (mR - 90) / (200 - 90) * 2.5).clamp(35.0, 39.0);
+  double _estSigQuality() {
+    if (_greenSig.length < 90) return 0;
+    final fs = _estFps();
+    final r = _greenSig.length > 300
+        ? _greenSig.sublist(_greenSig.length - 300)
+        : _greenSig;
+    final x = _normalise(_bandpass(r, fs));
+    final minLag = (fs * 0.4).round();
+    final maxLag = (fs * 1.5).round();
+    if (x.length <= maxLag + 10) return 0;
+    double c0 = 0;
+    for (final v in x) {
+      c0 += v * v;
+    }
+    if (c0 < 1e-6) return 0;
+    double best = 0;
+    for (int lag = minLag; lag <= maxLag; lag++) {
+      double c = 0;
+      for (int i = 0; i < x.length - lag; i++) {
+        c += x[i] * x[i + lag];
+      }
+      final value = c / c0;
+      if (value > best) best = value;
+    }
+    return best.clamp(0.0, 1.0);
   }
 
-  double _estEda() {
-    if (_greenSig.length < 60) return 2.0;
-    final n  = _greenSig.length;
-    final ws = (n * 0.1).round().clamp(10, 60);
-    final e  = _greenSig.sublist(0, ws);
-    final l  = _greenSig.sublist(n - ws);
-    final drift = ((l.reduce((a, b) => a + b) / l.length) -
-                   (e.reduce((a, b) => a + b) / e.length)).abs();
-    return (0.5 + drift / 20.0 * 4.5).clamp(0.1, 10.0);
+  List<double> _cleanRr(List<double> rr) {
+    if (rr.length < 5) return rr;
+    final sorted = [...rr]..sort();
+    final median = sorted[sorted.length ~/ 2];
+    return rr.where((v) => (v - median).abs() <= median * 0.25).toList();
+  }
+
+  String _assessQuality(List<double> raw, List<double> clean, double fs) {
+    final keptRatio = raw.isEmpty ? 0.0 : clean.length / raw.length;
+    final ok = fs >= 15 &&
+        _avgQuality >= 0.4 &&
+        clean.length >= 60 &&
+        keptRatio >= 0.75 &&
+        _rmssd >= 5 && _rmssd <= 200;
+    return ok ? 'good' : 'poor';
   }
 
   double _estLiveRmssd() {
@@ -549,16 +581,6 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         ? _greenSig.sublist(_greenSig.length - 300) : _greenSig;
     final fs = _estFps();
     return _calcHr(_peaksToRr(_detectPeaks(_normalise(_bandpass(r, fs)), fs), fs));
-  }
-
-  double _estSigQuality() {
-    if (_greenSig.length < 30) return 0;
-    final r   = _greenSig.length > 90
-        ? _greenSig.sublist(_greenSig.length - 90) : _greenSig;
-    final std = math.sqrt(_variance(r));
-    if (std < 0.5) return 0.2;
-    if (std > 20)  return 0.3;
-    return (std / 10.0).clamp(0.3, 1.0);
   }
 
   String _fmt(int s) {
@@ -801,7 +823,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         ),
         titleSpacing: 0,
         title: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('HRV Baseline (2 min)',
+          Text('HRV Baseline (1 min)',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                   color: AppColors.textDark)),
           Text('Remote photoplethysmography · Step 6 of 7',
@@ -875,7 +897,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             children: [
               // prep chips
               const Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-                _PrepChip(icon: Icons.timer_outlined,              label: '2 min'),
+                _PrepChip(icon: Icons.timer_outlined,              label: '1 min'),
                 _PrepChip(icon: Icons.wb_sunny_outlined,           label: 'Even light'),
                 _PrepChip(icon: Icons.straighten,                  label: '20–40 cm'),
                 _PrepChip(icon: Icons.do_not_touch_outlined,       label: 'Stay still'),
@@ -925,7 +947,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                   icon: const Icon(Icons.play_circle_filled,
                       color: Colors.white, size: 22),
                   label: const Text(
-                    'Start 2-Minute HRV Capture',
+                    'Start 1-Minute HRV Capture',
                     style: TextStyle(color: Colors.white,
                         fontSize: 16, fontWeight: FontWeight.w700),
                   ),
@@ -1090,8 +1112,8 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                           value: _captureSeconds > 10
                               ? '~${_estLiveHr().toStringAsFixed(0)}bpm' : '…'),
                       _LiveMetric(
-                          label: 'Temp*',
-                          value: '${_estSkinTemp().toStringAsFixed(1)}°C'),
+                          label: 'Frames',
+                          value: '${_sigFrameCount}'),
                       _LiveMetric(
                           label: 'Signal',
                           value: qualityLabel,
@@ -1184,7 +1206,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             Expanded(
               child: Text(
                 isPoor
-                    ? 'Signal quality poor — RMSSD too low for reliable HRV'
+                    ? 'Signal quality poor — too much movement or uneven light. Retake for reliable HRV'
                     : 'Signal quality good — HRV captured successfully',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
                     color: isPoor ? AppColors.warningAmber : AppColors.riskLow),
@@ -1227,16 +1249,12 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                   value: _asi.toStringAsFixed(3), unit: 'ASI',
                   normal: '< 0.5 low', isGood: _asi < 0.5)),
               const SizedBox(width: 10),
-              Expanded(child: _HrvBox(label: 'Skin Temp*',
-                  value: _meanTemp.toStringAsFixed(1), unit: '°C',
-                  normal: '35–38 °C',
-                  isGood: _meanTemp >= 35 && _meanTemp <= 38)),
+              Expanded(child: _HrvBox(label: 'Signal Quality',
+                  value: (_avgQuality * 100).clamp(0, 100).round().toString(),
+                  unit: '%',
+                  normal: '≥ 50% good',
+                  isGood: _quality == 'good')),
             ]),
-            const SizedBox(height: 8),
-            const Text('* Temp & EDA are camera-derived estimates.',
-                style: TextStyle(fontSize: 10, color: AppColors.textLight,
-                    fontStyle: FontStyle.italic),
-                textAlign: TextAlign.center),
           ]),
         ),
         const SizedBox(height: 16),

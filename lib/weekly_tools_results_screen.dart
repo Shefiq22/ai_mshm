@@ -6,7 +6,7 @@ import 'routes.dart';
 import 'disease_risk_calculator.dart';
 
 /// Mobile equivalent of the web app's `/weekly-tools/results` page — pulls
-/// the 9-disease Mood & Cognitive model and renders it with the shared
+/// the 9-healthCondition Mood & Cognitive model and renders it with the shared
 /// CategorizedRiskTable widget (Mental Health / Metabolic Health /
 /// Cardiovascular & Neurological / Reproductive Health), the same widget
 /// now used by every individual assessment result screen too.

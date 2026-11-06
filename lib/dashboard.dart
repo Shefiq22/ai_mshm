@@ -20,17 +20,16 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
-
   // ── today status ──────────────────────────────────────────────────────────
-  bool   _loadingToday    = true;
-  String _morningStatus   = 'pending';
-  String _eveningStatus   = 'pending';
-  int    _streak          = 0;
-  String _userName        = '';
-  String _uniqueId        = '';
+  bool _loadingToday = true;
+  String _morningStatus = 'pending';
+  String _eveningStatus = 'pending';
+  int _streak = 0;
+  String _userName = '';
+  String _uniqueId = '';
   String? _userSex;
-  int    _completeness    = 0;
-  bool   _missedYesterday = false;
+  int _completeness = 0;
+  bool _missedYesterday = false;
   // FIX: surfaces failures from _loadTodayStatus (e.g. the backend's
   // Render free-tier cold-start TLS handshake errors) instead of silently
   // leaving completeness/streak/status stuck at stale values with no
@@ -38,12 +37,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _todayStatusError;
 
   // ── GET /predictions/comprehensive/ (fallback /predictions/pcos/) ─────────
-  bool   _loadingComprehensive = false;
-  double _finalRiskScore       = 0.0;
-  double _pcosSpecificScore    = 0.0;
-  String _riskTier             = 'pending';
-  Map<String, double> _perDiseaseScores  = {};
-  int    _dataCompletenessPct  = 0;
+  bool _loadingComprehensive = false;
+  double _finalRiskScore = 0.0;
+  double _pcosSpecificScore = 0.0;
+  String _riskTier = 'pending';
+  Map<String, double> _perDiseaseScores = {};
+  int _dataCompletenessPct = 0;
   List<String> _clinicalRulesTriggered = [];
   String? _comprehensiveError;
   DateTime? _comprehensiveLastUpdated;
@@ -51,18 +50,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // ── per-model live panels ──────────────────────────────────────────────────
   bool _loadingPredictions = false;
 
-  Map<String, dynamic>? _symptomIntensity;      // GET /predictions/latest/
-  Map<String, dynamic>? _menstrualPredictions;  // POST /menstrual/predict
-  Map<String, dynamic>? _rppgMetabolic;         // POST /rppg/predict/metabolic-cardio
-  int?    _rppgMetabolicSessionCount;
+  Map<String, dynamic>? _symptomIntensity; // GET /predictions/latest/
+  Map<String, dynamic>? _menstrualPredictions; // POST /menstrual/predict
+  Map<String, dynamic>? _rppgMetabolic; // POST /rppg/predict/metabolic-cardio
+  int? _rppgMetabolicSessionCount;
 
-  bool    _rppgMetabolicUnavailable = false;
-  Map<String, dynamic>? _rppgStress;            // POST /rppg/predict/stress-reproductive
-  int?    _rppgStressSessionCount;
+  bool _rppgMetabolicUnavailable = false;
+  Map<String, dynamic>? _rppgStress; // POST /rppg/predict/stress-reproductive
+  int? _rppgStressSessionCount;
 
-  bool    _rppgStressUnavailable = false;
-  Map<String, dynamic>? _moodPredictions;       // POST /mood/predict/mental-health
-  bool    _moodUnavailable = false;
+  bool _rppgStressUnavailable = false;
+  Map<String, dynamic>? _moodPredictions; // POST /mood/predict/mental-health
+  bool _moodUnavailable = false;
 
   // GET /rppg-v8/sessions + /rppg-v8/predict (latest session metrics).
   Map<String, dynamic>? _passiveSensing;
@@ -79,7 +78,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _moodToday;
   String? _moodSeverity;
 
-  double?   _latestRmssd;
+  double? _latestRmssd;
   DateTime? _latestRmssdAt;
 
   // ── tool completion flags ────────────────────────────────────────────────
@@ -91,11 +90,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   double? _moodCheckValence;
 
   // ── helpers ───────────────────────────────────────────────────────────────
-  static int    get _hour      => DateTime.now().hour;
-  static bool   get _isMorning => _hour >= 5 && _hour < 12;
+  static int get _hour => DateTime.now().hour;
+  static bool get _isMorning => _hour >= 5 && _hour < 12;
   static String get _greeting {
     final h = _hour;
-    if (h >= 5  && h < 12) return 'Good morning';
+    if (h >= 5 && h < 12) return 'Good morning';
     if (h >= 12 && h < 17) return 'Good afternoon';
     return 'Good evening';
   }
@@ -122,9 +121,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   String get _displayName => _userName.isNotEmpty ? _userName : 'User';
-  bool get _checkinDone => _isMorning
-      ? _morningStatus == 'complete'
-      : _eveningStatus == 'complete';
+  bool get _checkinDone =>
+      _isMorning ? _morningStatus == 'complete' : _eveningStatus == 'complete';
 
   String get _riskScoreFullName => _userSex == 'male'
       ? 'Metabolic-Associated Male Hypogonadism'
@@ -148,11 +146,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Color _tierColor(String tier) {
     switch (tier.toLowerCase()) {
-      case 'low':      return AppColors.riskLow;
-      case 'moderate': return AppColors.warningAmber;
-      case 'high':     return AppColors.riskHigh;
-      case 'critical': return AppColors.riskCritical;
-      default:         return AppColors.textLight;
+      case 'low':
+        return AppColors.riskLow;
+      case 'moderate':
+        return AppColors.warningAmber;
+      case 'high':
+        return AppColors.riskHigh;
+      case 'critical':
+        return AppColors.riskCritical;
+      default:
+        return AppColors.textLight;
     }
   }
 
@@ -190,6 +193,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (mounted && cached != null) setState(() => _userSex = cached);
   }
 
+  /// Female-only conditions must never be rendered in the male experience.
+  /// Filtering here (as well as at the source loaders) guarantees that a
+  /// late-arriving `user_sex` value cannot leak PMDD / Dysmenorrhea /
+  /// Infertility into the dashboard.
+  static const Set<String> _femaleOnlyKeys = {
+    'PMDD',
+    'Dysmenorrhea',
+    'Infertility',
+    'Infertility_Mood',
+    'Infertility_Reproductive_Risk',
+    'Endometrial',
+    'Endometrial_Cancer',
+    'PMOS',
+    'PMOS_Risk',
+  };
+
+  Map<String, dynamic>? _maleFilter(Map<String, dynamic>? m) {
+    if (m == null || _userSex != 'male') return m;
+    final out = Map<String, dynamic>.from(m)
+      ..removeWhere((k, _) => _femaleOnlyKeys.contains(k));
+    return out.isEmpty ? null : out;
+  }
+
   // ── loaders (unchanged data-fetching logic) ────────────────────────────────
 
   Future<void> _loadUserProfile() async {
@@ -217,14 +243,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final result = await ApiService.getTodayStatus();
       if (!mounted) return;
-      final data   = (result['data'] as Map<String, dynamic>?) ?? {};
+      final data = (result['data'] as Map<String, dynamic>?) ?? {};
       final missed = data['missed_yesterday'];
       setState(() {
-        _morningStatus   = data['morning_status'] as String? ?? 'pending';
-        _eveningStatus   = data['evening_status'] as String? ?? 'pending';
-        _streak          = (data['streak_days'] as num?)?.toInt() ?? 0;
-        _completeness    = (data['completeness_pct'] as num?)?.toInt() ?? 0;
-        _missedYesterday = missed == true || (missed is List && missed.isNotEmpty);
+        _morningStatus = data['morning_status'] as String? ?? 'pending';
+        _eveningStatus = data['evening_status'] as String? ?? 'pending';
+        _streak = (data['streak_days'] as num?)?.toInt() ?? 0;
+        _completeness = (data['completeness_pct'] as num?)?.toInt() ?? 0;
+        _missedYesterday =
+            missed == true || (missed is List && missed.isNotEmpty);
         _todayStatusError = null;
       });
       if (_morningStatus == 'complete' && _eveningStatus == 'complete') {
@@ -233,11 +260,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {
       debugPrint('>>> _loadTodayStatus error: $e');
       if (mounted) {
-        setState(() =>
-            _todayStatusError = 'Could not refresh check-in status. Pull down to retry.');
+        setState(() => _todayStatusError =
+            'Could not refresh check-in status. Pull down to retry.');
       }
+    } finally {
+      if (mounted) setState(() => _loadingToday = false);
     }
-    finally { if (mounted) setState(() => _loadingToday = false); }
   }
 
   Future<void> _loadTodaySummary() async {
@@ -272,11 +300,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
           for (final e in logs) {
             if (e is! Map) continue;
             final entry = Map<String, dynamic>.from(e);
-            final dateStr = entry['log_date'] as String? ?? entry['logDate'] as String?;
+            final dateStr =
+                entry['log_date'] as String? ?? entry['logDate'] as String?;
             if (dateStr == null) continue;
             final d = DateTime.tryParse(dateStr);
-            if (d != null && d.year == today.year && d.month == today.month
-                && d.day == today.day) {
+            if (d != null &&
+                d.year == today.year &&
+                d.month == today.month &&
+                d.day == today.day) {
               _moodToday = entry;
               break;
             }
@@ -317,19 +348,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
       for (final s in sessions) {
         if (s is! Map) continue;
         final entry = Map<String, dynamic>.from(s);
-        final tsStr = entry['created_at'] as String?
-            ?? entry['createdAt'] as String?
-            ?? entry['recorded_at'] as String?
-            ?? entry['timestamp'] as String?;
+        final tsStr = entry['created_at'] as String? ??
+            entry['createdAt'] as String? ??
+            entry['recorded_at'] as String? ??
+            entry['timestamp'] as String?;
         final ts = tsStr != null ? DateTime.tryParse(tsStr) : null;
-        if (latest == null || (ts != null && (latestAt == null || ts.isAfter(latestAt)))) {
+        if (latest == null ||
+            (ts != null && (latestAt == null || ts.isAfter(latestAt)))) {
           latest = entry;
           latestAt = ts;
         }
       }
       final rmssd = (latest?['rmssd'] as num?)?.toDouble();
       if (mounted) {
-        setState(() { _latestRmssd = rmssd; _latestRmssdAt = latestAt; });
+        setState(() {
+          _latestRmssd = rmssd;
+          _latestRmssdAt = latestAt;
+        });
       }
     } catch (e) {
       debugPrint('>>> _loadLatestRmssd error: $e');
@@ -342,13 +377,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (ApiService.isSuccess(res)) {
         final raw = res['data'];
         final data = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
-        final dateStr = data['assessed_date'] as String?
-            ?? data['submitted_at'] as String?
-            ?? data['created_at'] as String?;
+        final dateStr = data['assessed_date'] as String? ??
+            data['submitted_at'] as String? ??
+            data['created_at'] as String?;
         final d = dateStr != null ? DateTime.tryParse(dateStr) : null;
-        if (mounted) setState(() {
-          _mfgDone = d != null && DateTime.now().difference(d).inDays < 7;
-        });
+        if (mounted)
+          setState(() {
+            _mfgDone = d != null && DateTime.now().difference(d).inDays < 7;
+          });
       }
     } catch (_) {}
 
@@ -356,60 +392,79 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final prefs = await SharedPreferences.getInstance();
       final now = DateTime.now();
       bool isToday(DateTime? d) =>
-          d != null && d.year == now.year && d.month == now.month && d.day == now.day;
+          d != null &&
+          d.year == now.year &&
+          d.month == now.month &&
+          d.day == now.day;
 
       // Local source of truth first — the Daily Tools screen persists the
       // exact completion timestamp here, so the dashboard matches what the
       // tools screen shows.
-      bool phq4  = isToday(DateTime.tryParse(prefs.getString('tool_done_phq4') ?? ''));
-      bool sleep = isToday(DateTime.tryParse(prefs.getString('tool_done_sleep') ?? ''));
+      bool phq4 =
+          isToday(DateTime.tryParse(prefs.getString('tool_done_phq4') ?? ''));
+      bool sleep =
+          isToday(DateTime.tryParse(prefs.getString('tool_done_sleep') ?? ''));
 
       if (!phq4 || !sleep) {
         final res = await ApiService.getCheckinSummary(ApiService.todayIso);
         if (ApiService.isSuccess(res)) {
           final d = (res['data'] as Map<String, dynamic>?) ?? {};
-          phq4  = phq4  || d['phq4_item1'] != null;
-          sleep = sleep || d['sleep_quality'] != null || d['sleep_satisfaction'] != null;
+          phq4 = phq4 || d['phq4_item1'] != null;
+          sleep = sleep ||
+              d['sleep_quality'] != null ||
+              d['sleep_satisfaction'] != null;
         }
       }
       if (!phq4 || !sleep) {
         final hist = await ApiService.getMoodHistory();
         if (ApiService.isSuccess(hist)) {
           final data = hist['data'];
-          final logs = data is Map && data['logs'] is List ? data['logs'] as List
+          final logs = data is Map && data['logs'] is List
+              ? data['logs'] as List
               : (data is List ? data : []);
           for (final e in logs) {
             if (e is! Map) continue;
             final entry = Map<String, dynamic>.from(e);
             final dateStr = entry['log_date'] ?? entry['logDate'];
             final d = dateStr is String ? DateTime.tryParse(dateStr) : null;
-            if (d != null && d.year == now.year && d.month == now.month && d.day == now.day) {
-              phq4  = phq4  || entry['phq4_item1'] != null;
-              sleep = sleep || entry['sleep_quality'] != null || entry['sleep_satisfaction'] != null;
+            if (d != null &&
+                d.year == now.year &&
+                d.month == now.month &&
+                d.day == now.day) {
+              phq4 = phq4 || entry['phq4_item1'] != null;
+              sleep = sleep ||
+                  entry['sleep_quality'] != null ||
+                  entry['sleep_satisfaction'] != null;
             }
           }
         }
       }
-      if (mounted) setState(() {
-        _phq4Done  = phq4;
-        _sleepDone = sleep;
-      });
+      if (mounted)
+        setState(() {
+          _phq4Done = phq4;
+          _sleepDone = sleep;
+        });
     } catch (_) {}
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final moodTs  = prefs.getString('last_completed_at_mood');
+      final moodTs = prefs.getString('last_completed_at_mood');
       final focusTs = prefs.getString('last_completed_at_focus');
       bool isToday(String? s) {
         if (s == null) return false;
         final d = DateTime.tryParse(s);
         final now = DateTime.now();
-        return d != null && d.year == now.year && d.month == now.month && d.day == now.day;
+        return d != null &&
+            d.year == now.year &&
+            d.month == now.month &&
+            d.day == now.day;
       }
-      if (mounted) setState(() {
-        _moodDone  = isToday(moodTs);
-        _focusDone = isToday(focusTs);
-      });
+
+      if (mounted)
+        setState(() {
+          _moodDone = isToday(moodTs);
+          _focusDone = isToday(focusTs);
+        });
     } catch (_) {}
   }
 
@@ -424,11 +479,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final ts = DateTime.tryParse(data['timestamp'] as String? ?? '');
       final now = DateTime.now();
-      final isToday = ts != null && ts.year == now.year
-          && ts.month == now.month && ts.day == now.day;
+      final isToday = ts != null &&
+          ts.year == now.year &&
+          ts.month == now.month &&
+          ts.day == now.day;
       if (mounted) {
         setState(() {
-          _moodCheckValence = isToday ? (data['valence'] as num?)?.toDouble() : null;
+          _moodCheckValence =
+              isToday ? (data['valence'] as num?)?.toDouble() : null;
         });
       }
     } catch (_) {
@@ -439,7 +497,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _openHrvCapture() async {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
-      MaterialPageRoute(builder: (_) => const RppgCaptureScreen(isOnboarding: false)),
+      MaterialPageRoute(
+          builder: (_) => const RppgCaptureScreen(isOnboarding: false)),
     );
     if (result != null) {
       _loadLatestRmssd();
@@ -450,7 +509,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _loadComprehensivePrediction() async {
-    setState(() { _loadingComprehensive = true; _comprehensiveError = null; });
+    setState(() {
+      _loadingComprehensive = true;
+      _comprehensiveError = null;
+    });
     try {
       final results = await Future.wait([
         ApiService.getComprehensivePrediction(),
@@ -458,33 +520,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ]);
 
       final comprehensiveResult = results[0];
-      final pcosResult          = results[1];
+      final pcosResult = results[1];
       if (!mounted) return;
 
       if (ApiService.isSuccess(comprehensiveResult)) {
-        final data       = (comprehensiveResult['data'] as Map<String, dynamic>?) ?? {};
-        final perDisease = (data['per_disease_scores'] as Map<String, dynamic>?) ?? {};
-        final rules      = (data['clinical_rules_triggered'] as List?) ?? [];
+        final data =
+            (comprehensiveResult['data'] as Map<String, dynamic>?) ?? {};
+        final perDiseaseScores =
+            (data['per_disease_scores'] as Map<String, dynamic>?) ?? {};
+        final rules = (data['clinical_rules_triggered'] as List?) ?? [];
 
-        double finalScore = (data['final_risk_score'] as num?)?.toDouble() ?? 0.0;
-        final  pcosSpecific = (data['pcos_specific_score'] as num?)?.toDouble() ?? 0.0;
+        double finalScore =
+            (data['final_risk_score'] as num?)?.toDouble() ?? 0.0;
+        final pcosSpecific =
+            (data['pcos_specific_score'] as num?)?.toDouble() ?? 0.0;
         if (finalScore == 0.0 && pcosSpecific > 0.0) finalScore = pcosSpecific;
 
         DateTime? lastUpdated;
-        final createdAt = data['created_at'] as String? ?? data['updatedAt'] as String?;
+        final createdAt =
+            data['created_at'] as String? ?? data['updatedAt'] as String?;
         if (createdAt != null) lastUpdated = DateTime.tryParse(createdAt);
 
         setState(() {
-          _finalRiskScore        = finalScore;
-          _pcosSpecificScore     = pcosSpecific;
-          _riskTier              = (data['risk_tier'] as String?) ?? 'pending';
-          _dataCompletenessPct   = (data['data_completeness_pct'] as num?)?.toInt() ?? 0;
-          _perDiseaseScores      = perDisease.map((k, v) {
+          _finalRiskScore = finalScore;
+          _pcosSpecificScore = pcosSpecific;
+          _riskTier = (data['risk_tier'] as String?) ?? 'pending';
+          _dataCompletenessPct =
+              (data['data_completeness_pct'] as num?)?.toInt() ?? 0;
+          _perDiseaseScores = perDiseaseScores.map((k, v) {
             if (v is num) return MapEntry(k, v.toDouble());
             if (v is Map) {
-              final score = (v['unified_score'] as num?)?.toDouble()
-                         ?? (v['score'] as num?)?.toDouble()
-                         ?? 0.0;
+              final score = (v['unified_score'] as num?)?.toDouble() ??
+                  (v['score'] as num?)?.toDouble() ??
+                  0.0;
               return MapEntry(k, score);
             }
             return MapEntry(k, 0.0);
@@ -495,9 +563,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       } else if (ApiService.isSuccess(pcosResult)) {
         final pcosData = (pcosResult['data'] as Map<String, dynamic>?) ?? {};
         setState(() {
-          _finalRiskScore      = (pcosData['risk_score'] as num?)?.toDouble() ?? 0.0;
-          _riskTier            = (pcosData['risk_tier']  as String?) ?? 'pending';
-          _dataCompletenessPct = (pcosData['data_completeness_pct'] as num?)?.toInt() ?? 0;
+          _finalRiskScore = (pcosData['risk_score'] as num?)?.toDouble() ?? 0.0;
+          _riskTier = (pcosData['risk_tier'] as String?) ?? 'pending';
+          _dataCompletenessPct =
+              (pcosData['data_completeness_pct'] as num?)?.toInt() ?? 0;
         });
       } else {
         setState(() => _comprehensiveError =
@@ -506,11 +575,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {
       debugPrint('>>> _loadComprehensivePrediction error: $e');
       if (mounted) {
-        setState(() =>
-          _comprehensiveError = 'Could not load risk score. Pull to refresh.');
+        setState(() => _comprehensiveError =
+            'Could not load risk score. Pull to refresh.');
       }
+    } finally {
+      if (mounted) setState(() => _loadingComprehensive = false);
     }
-    finally { if (mounted) setState(() => _loadingComprehensive = false); }
   }
 
   Future<void> _loadAllPredictions() async {
@@ -523,14 +593,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _loadRppgPredictions(),
         _loadMoodPredictions(),
       ]);
-      if (_moodPredictions != null && _symptomIntensity != null) {
-        if (!_moodPredictions!.containsKey('Dysmenorrhea')
-            && _symptomIntensity!.containsKey('Dysmenorrhea')) {
-          _moodPredictions!['Dysmenorrhea'] = _symptomIntensity!['Dysmenorrhea'];
+      if (_userSex != 'male' &&
+          _moodPredictions != null &&
+          _symptomIntensity != null) {
+        if (!_moodPredictions!.containsKey('Dysmenorrhea') &&
+            _symptomIntensity!.containsKey('Dysmenorrhea')) {
+          _moodPredictions!['Dysmenorrhea'] =
+              _symptomIntensity!['Dysmenorrhea'];
         }
       }
-    } catch (_) {}
-    finally { if (mounted) setState(() => _loadingPredictions = false); }
+      if (mounted) {
+        setState(() {
+          _moodPredictions = _maleFilter(_moodPredictions);
+          _symptomIntensity = _maleFilter(_symptomIntensity);
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingPredictions = false);
+    }
   }
 
   Future<void> _loadSymptomIntensity() async {
@@ -540,19 +621,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (ApiService.isSuccess(result)) {
         final data = (result['data'] as Map<String, dynamic>?) ?? {};
         const keyMap = {
-          'infertility':  'Infertility',
+          'infertility': 'Infertility',
           'dysmenorrhea': 'Dysmenorrhea',
-          'pmdd':         'PMDD',
-          'endometrial':  'Endometrial',
-          't2d':          'T2D',
-          'cvd':          'CVD',
+          'pmdd': 'PMDD',
+          'endometrial': 'Endometrial',
+          't2d': 'T2D',
+          'cvd': 'CVD',
         };
         final si = <String, dynamic>{};
         for (final e in keyMap.entries) {
           final v = data[e.key];
           if (v is Map && v['score'] != null) si[e.value] = v;
         }
-        setState(() => _symptomIntensity = si.isEmpty ? null : si);
+        setState(() => _symptomIntensity = _maleFilter(si.isEmpty ? null : si));
       } else {
         setState(() => _symptomIntensity = null);
       }
@@ -566,9 +647,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final result = await ApiService.runMenstrualPrediction();
       if (!mounted) return;
       if (ApiService.isSuccess(result)) {
-        final data  = (result['data'] as Map<String, dynamic>?) ?? {};
+        final data = (result['data'] as Map<String, dynamic>?) ?? {};
         final preds = data['predictions'] as Map<String, dynamic>?;
-        setState(() => _menstrualPredictions = (preds != null && preds.isNotEmpty) ? preds : null);
+        setState(() => _menstrualPredictions =
+            _maleFilter((preds != null && preds.isNotEmpty) ? preds : null));
       } else {
         setState(() => _menstrualPredictions = null);
       }
@@ -585,7 +667,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ]);
       if (!mounted) return;
 
-      final metaResult   = results[0];
+      final metaResult = results[0];
       final stressResult = results[1];
 
       if (ApiService.isSuccess(metaResult)) {
@@ -594,7 +676,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         setState(() {
           _rppgMetabolic = (preds != null && preds.isNotEmpty) ? preds : null;
           _rppgMetabolicSessionCount = (data['session_count'] as num?)?.toInt();
-          _rppgMetabolicUnavailable  = false;
+          _rppgMetabolicUnavailable = false;
         });
       } else {
         setState(() {
@@ -609,7 +691,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         setState(() {
           _rppgStress = (preds != null && preds.isNotEmpty) ? preds : null;
           _rppgStressSessionCount = (data['session_count'] as num?)?.toInt();
-          _rppgStressUnavailable  = false;
+          _rppgStressUnavailable = false;
         });
       } else {
         setState(() {
@@ -634,10 +716,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final result = await ApiService.predictMentalHealth();
       if (!mounted) return;
       if (ApiService.isSuccess(result)) {
-        final data   = (result['data'] as Map<String, dynamic>?) ?? {};
+        final data = (result['data'] as Map<String, dynamic>?) ?? {};
         final scores = data['predictions'] as Map<String, dynamic>?;
         setState(() {
-          _moodPredictions = (scores != null && scores.isNotEmpty) ? scores : null;
+          _moodPredictions = _maleFilter(
+              (scores != null && scores.isNotEmpty) ? scores : null);
           _moodUnavailable = false;
         });
       } else {
@@ -647,7 +730,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() { _moodPredictions = null; _moodUnavailable = true; });
+      if (mounted)
+        setState(() {
+          _moodPredictions = null;
+          _moodUnavailable = true;
+        });
     }
   }
 
@@ -657,7 +744,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!mounted) return;
       if (ApiService.isSuccess(res)) {
         final data = res['data'] as Map<String, dynamic>?;
-        debugPrint('>>> _loadPassiveSensing regression: ${data?['regression']}');
         setState(() => _passiveSensing = data);
       } else {
         debugPrint('>>> _loadPassiveSensing FAILED isSuccess check');
@@ -700,34 +786,58 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 16, 0),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(_greeting,
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600,
-                              color: AppColors.textDark)),
-                      Text(_displayName,
-                          style: const TextStyle(fontSize: 28,
-                              fontWeight: FontWeight.w800, color: AppColors.textDark)),
-                      if (_uniqueId.isNotEmpty)
-                        Text(_uniqueId,
-                            style: const TextStyle(fontSize: 12,
-                                color: AppColors.primary, letterSpacing: 0.3, fontWeight: FontWeight.w600)),
-                    ]),
-                    Row(children: [
+                    Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(_greeting,
+                                style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textDark),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(_displayName,
+                                  style: const TextStyle(
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textDark),
+                                  maxLines: 1),
+                            ),
+                            if (_uniqueId.isNotEmpty)
+                              Text(_uniqueId,
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.primary,
+                                      letterSpacing: 0.3,
+                                      fontWeight: FontWeight.w600),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis),
+                          ]),
+                    ),
+                    const SizedBox(width: 8),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
                       NotificationBadge(
-                          onTap: () =>
-                              Navigator.pushNamed(context, AppRoutes.notifications)),
+                          onTap: () => Navigator.pushNamed(
+                              context, AppRoutes.notifications)),
                       const SizedBox(width: 8),
                       GestureDetector(
-                        onTap: () => Navigator.pushNamed(context, AppRoutes.profile),
+                        onTap: () =>
+                            Navigator.pushNamed(context, AppRoutes.profile),
                         child: CircleAvatar(
                           radius: 18,
                           backgroundColor: AppColors.primary,
                           child: Text(
-                            _displayName.isNotEmpty ? _displayName[0].toUpperCase() : 'U',
+                            _displayName.isNotEmpty
+                                ? _displayName[0].toUpperCase()
+                                : 'U',
                             style: const TextStyle(
-                                color: Colors.white, fontWeight: FontWeight.w700),
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700),
                           ),
                         ),
                       ),
@@ -735,7 +845,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ],
                 ),
               ),
-
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: () async {
@@ -753,44 +862,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: SingleChildScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                    // ── WEB ORDER: Gauge → Downstream Health Conditions Risk Status
-                    // (categorized) → collapsible per-source breakdown → Data
-                    // Completeness + Check-in Streak → Quick Actions (plain
-                    // list) → Today's Summary.
+                    // ── Usual dashboard order: Gauge → Data Completeness +
+                    // Check-in Streak → check-in / tool rows → predictions →
+                    // Today's Summary.
                     child: Column(children: [
                       if (_missedYesterday) _missedBanner(),
                       if (_todayStatusError != null) _todayStatusErrorBanner(),
-
                       _buildComprehensiveGaugeCard(),
                       const SizedBox(height: 16),
-
-                      _buildDownstreamDiseasesCard(),
-                      const SizedBox(height: 16),
-
-                      Row(children: [
-                        Expanded(child: _StatCard(
-                            label: 'Data\nCompleteness',
-                            value: '$_completeness%',
-                            sub:   _completeness < 100 ? 'incomplete' : 'All data complete ✓',
-                            isCircle: true,
-                            percent:  _completeness / 100)),
-                        const SizedBox(width: 12),
-                        Expanded(child: _StatCard(
-                            label: 'Check-in Streak',
-                            value: '$_streak/30',
-                            sub:   '',
-                            streak: _streak)),
-                      ]),
-                      const SizedBox(height: 24),
-
-                      const Align(alignment: Alignment.centerLeft,
-                          child: Text('Quick Actions', style: AppTextStyles.sectionTitle)),
-                      const SizedBox(height: 12),
-                      _buildQuickActionsCard(context),
+                      IntrinsicHeight(
+                          child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                            Expanded(
+                                child: _StatCard(
+                                    label: 'Data\nCompleteness',
+                                    value: '$_completeness%',
+                                    sub: _completeness < 100
+                                        ? 'incomplete'
+                                        : 'All done!',
+                                    isCircle: true,
+                                    percent: _completeness / 100)),
+                            const SizedBox(width: 12),
+                            Expanded(
+                                child: _StatCard(
+                                    label: 'Check-in Streak',
+                                    value: '$_streak/30',
+                                    sub: '',
+                                    streak: _streak)),
+                          ])),
                       const SizedBox(height: 20),
-
-                      const Align(alignment: Alignment.centerLeft,
-                          child: Text("Today's Summary", style: AppTextStyles.sectionTitle)),
+                      _buildQuickActionsCard(context),
+                      const SizedBox(height: 24),
+                      _buildDownstreamDiseasesCard(),
+                      const SizedBox(height: 20),
+                      const Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text("Today's Summary",
+                              style: AppTextStyles.sectionTitle)),
                       const SizedBox(height: 12),
                       _TodaySummaryCard(
                         morningStatus: _morningStatus,
@@ -803,11 +912,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         moodCheckValence: _moodCheckValence,
                         latestRmssd: _latestRmssd,
                         latestRmssdAt: _latestRmssdAt,
-                        moodPredictions: _moodPredictions,
+                        isMale: _userSex == 'male',
+                        moodPredictions: _maleFilter(_moodPredictions),
                         rppgMetabolic: _rppgMetabolic,
-                        rppgStress: _rppgStress,
+                        rppgStress: _userSex == 'male' ? null : _rppgStress,
                         perDiseaseScores: Map<String, dynamic>.from(
-                            _perDiseaseScores.map((k, v) => MapEntry(k, v as dynamic))),
+                            (_maleFilter(Map<String, dynamic>.from(
+                                    _perDiseaseScores.map((k, v) =>
+                                        MapEntry(k, v as dynamic)))) ??
+                                <String, dynamic>{})),
                       ),
                     ]),
                   ),
@@ -816,7 +929,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ]),
           ),
         ),
-
         _buildBottomNav(context),
       ]),
     );
@@ -832,7 +944,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.cardBorder)),
-        child: const Center(child: Column(children: [
+        child: const Center(
+            child: Column(children: [
           CircularProgressIndicator(color: AppColors.primary),
           SizedBox(height: 12),
           Text('Loading risk score…',
@@ -842,8 +955,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     final displayScore = _finalRiskScore.clamp(0.0, 1.0);
-    final tierColor    = _tierColor(_riskTier);
-    final isPending    = _riskTier.toLowerCase() == 'pending' || displayScore == 0.0;
+    final tierColor = _tierColor(_riskTier);
+    final isPending =
+        _riskTier.toLowerCase() == 'pending' || displayScore == 0.0;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -852,27 +966,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppColors.cardBorder)),
       child: Column(children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Expanded(
-            child: Text(_riskScoreFullName,
-                style: AppTextStyles.cardTitle.copyWith(fontSize: 16),
-                maxLines: 2),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-                color: AppColors.surfaceLight,
-                borderRadius: BorderRadius.circular(20)),
-            child: Text(
-              isPending ? '—' : 'Updated ${_relativeTime(_comprehensiveLastUpdated)}',
-              style: const TextStyle(
-                  fontSize: 10,
-                  color: AppColors.textMedium,
-                  fontWeight: FontWeight.w700),
-            ),
-          ),
-        ]),
-
+        Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_riskScoreFullName,
+                          style: AppTextStyles.cardTitle.copyWith(fontSize: 16),
+                          maxLines: 3),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                            color: AppColors.surfaceLight,
+                            borderRadius: BorderRadius.circular(20)),
+                        child: Text(
+                          isPending
+                              ? '—'
+                              : 'Updated ${_relativeTime(_comprehensiveLastUpdated)}',
+                          style: const TextStyle(
+                              fontSize: 10,
+                              color: AppColors.textMedium,
+                              fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ]),
+              ),
+            ]),
         if (_comprehensiveError != null) ...[
           const SizedBox(height: 12),
           Container(
@@ -880,49 +1006,60 @@ class _DashboardScreenState extends State<DashboardScreen> {
             decoration: BoxDecoration(
                 color: AppColors.warningAmber.withOpacity(0.08),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.warningAmber.withOpacity(0.25))),
+                border: Border.all(
+                    color: AppColors.warningAmber.withOpacity(0.25))),
             child: Row(children: [
-              const Icon(Icons.info_outline, size: 14, color: AppColors.warningAmber),
+              const Icon(Icons.info_outline,
+                  size: 14, color: AppColors.warningAmber),
               const SizedBox(width: 8),
-              Expanded(child: Text(_comprehensiveError!,
-                  style: const TextStyle(fontSize: 12, color: AppColors.warningAmber))),
+              Expanded(
+                  child: Text(_comprehensiveError!,
+                      style: const TextStyle(
+                          fontSize: 12, color: AppColors.warningAmber))),
             ]),
           ),
         ],
-
         const SizedBox(height: 12),
         SizedBox(
-          height: 110, width: double.infinity,
+          height: 110,
+          width: double.infinity,
           child: CustomPaint(painter: _GaugePainter(value: displayScore)),
         ),
         const SizedBox(height: 4),
-
         isPending
             ? const Text('—',
-                style: TextStyle(fontSize: 36, fontWeight: FontWeight.w800,
+                style: TextStyle(
+                    fontSize: 36,
+                    fontWeight: FontWeight.w800,
                     color: AppColors.textDark))
             : Text.rich(
                 TextSpan(children: [
                   TextSpan(
                     text: displayScore.toStringAsFixed(2),
-                    style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w800,
+                    style: const TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w800,
                         color: AppColors.textDark),
                   ),
                   const TextSpan(
                     text: ' / 1.00',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                         color: AppColors.textMedium),
                   ),
                 ]),
               ),
         const SizedBox(height: 4),
-
         Text(
-          isPending ? 'Complete check-ins to generate score' : 'Risk Tier: $_riskTier',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+          isPending
+              ? 'Complete check-ins to generate score'
+              : 'Risk Tier: $_riskTier',
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
               color: isPending ? AppColors.textMedium : tierColor),
         ),
-
         if (!isPending && _riskInterpretation(_riskTier).isNotEmpty) ...[
           const SizedBox(height: 8),
           Padding(
@@ -930,11 +1067,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Text(
               _riskInterpretation(_riskTier),
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textMedium, height: 1.4),
+              style: const TextStyle(
+                  fontSize: 11.5, color: AppColors.textMedium, height: 1.4),
             ),
           ),
         ],
-
         if (_clinicalRulesTriggered.isNotEmpty) ...[
           const SizedBox(height: 10),
           Container(
@@ -943,7 +1080,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             decoration: BoxDecoration(
                 color: AppColors.warningAmber.withOpacity(0.07),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.warningAmber.withOpacity(0.25))),
+                border: Border.all(
+                    color: AppColors.warningAmber.withOpacity(0.25))),
             child: Row(children: [
               const Icon(Icons.warning_amber_outlined,
                   size: 14, color: AppColors.warningAmber),
@@ -951,8 +1089,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Expanded(
                 child: Text(
                   'Clinical rules triggered: ${_clinicalRulesTriggered.join(', ')}',
-                  style: const TextStyle(fontSize: 11,
-                      color: AppColors.warningAmber, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.warningAmber,
+                      fontWeight: FontWeight.w600),
                 ),
               ),
             ]),
@@ -967,13 +1107,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // Matches the web card exactly: one card, "Downstream Health Conditions Risk Status" header, then MENTAL HEALTH / METABOLIC HEALTH /
   // CARDIOVASCULAR & NEUROLOGICAL HEALTH / REPRODUCTIVE HEALTH sections,
   // each a grid of colored left-border cards with a severity badge, percent
-  // and progress bar — sourced from the same per-disease comprehensive
-  // scores as web's unified_disease_scores. Below the four sections sits the
+  // and progress bar — sourced from the same per-healthCondition comprehensive
+  // scores as web's unified_healthCondition_scores. Below the four sections sits the
   // "Click to check Downstream Health Conditions Breakdown" toggle that reveals the
   // per-source (Symptom Intensity / Menstrual Health / rPPG-HRV / Mood
   // Analysis) numbers web shows underneath.
   Widget _buildDownstreamDiseasesCard() {
-    final categories = _diseaseCategoriesFromComprehensive();
+    final categories = _healthConditionCategoriesFromComprehensive();
     final anyData = _perDiseaseScores.isNotEmpty;
 
     return Container(
@@ -989,7 +1129,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(width: 8),
           const Expanded(
             child: Text('Downstream Health Conditions Risk Status',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800,
+                style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
                     color: AppColors.textDark)),
           ),
         ]),
@@ -1003,16 +1145,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 color: AppColors.surfaceLight,
                 borderRadius: BorderRadius.circular(10)),
             child: const Text(
-              'Complete more check-ins to unlock your health conditions risk breakdown.',
-              style: AppTextStyles.smallText, textAlign: TextAlign.center,
+              'Complete more check-ins to unlock your healthConditions risk breakdown.',
+              style: AppTextStyles.smallText,
+              textAlign: TextAlign.center,
             ),
           )
         else
           for (final cat in categories.entries) ...[
             if (cat.value.isNotEmpty) ...[
               Text(cat.key,
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800,
-                      color: AppColors.textMedium, letterSpacing: 0.6)),
+                  style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textMedium,
+                      letterSpacing: 0.6)),
               const SizedBox(height: 8),
               _diseaseCardGrid(cat.value),
               const SizedBox(height: 16),
@@ -1039,7 +1185,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   _breakdownExpanded
                       ? 'Hide Downstream Health Conditions Breakdown'
                       : 'Click to check Downstream Health Conditions Breakdown',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
                       fontSize: 13.5),
                   textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
@@ -1060,22 +1208,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  /// Buckets the comprehensive per-disease unified scores into the same
-  /// four category headers web uses. Only health conditions this app actually has a
+  /// Buckets the comprehensive per-healthCondition unified scores into the same
+  /// four category headers web uses. Only healthConditions this app actually has a
   /// unified score for are shown — nothing is invented. The rPPG wellness
   /// domains (Sleep Quality / Focus & Memory / Mental Wellness / Mood
   /// Check) are part of the web's MENTAL HEALTH group, so when the latest
   /// passive-sensing regression has them they are included too.
-  Map<String, List<MapEntry<String, double>>> _diseaseCategoriesFromComprehensive() {
+  Map<String, List<MapEntry<String, double>>>
+      _healthConditionCategoriesFromComprehensive() {
     List<MapEntry<String, double>> pick(List<String> keys) => keys
         .where((k) => _perDiseaseScores.containsKey(k))
         .map((k) => MapEntry(k, _perDiseaseScores[k]!))
         .toList();
 
     List<MapEntry<String, double>> wellness() {
-      final regression = (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
+      final regression =
+          (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
       final out = <MapEntry<String, double>>[];
-      for (final k in _rppgV8DomainOrder.where(_rppgV8WellnessDomains.contains)) {
+      for (final k
+          in _rppgV8DomainOrder.where(_rppgV8WellnessDomains.contains)) {
         final v = regression[k];
         if (v is! Map) continue;
         double? raw;
@@ -1093,19 +1244,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     return {
-      'MENTAL HEALTH': _userSex == 'male' ? [...wellness(), ...pick(['ChronicStress'])] : [...wellness(), ...pick(['ChronicStress', 'PMDD'])],
+      'MENTAL HEALTH': _userSex == 'male'
+          ? [
+              ...wellness(),
+              ...pick(['ChronicStress'])
+            ]
+          : [
+              ...wellness(),
+              ...pick(['ChronicStress', 'PMDD'])
+            ],
       'METABOLIC HEALTH': pick(['T2D', 'Metabolic']),
-      'CARDIOVASCULAR & NEUROLOGICAL HEALTH': pick(['CVD', 'Stroke', 'HeartFailure']),
-      'REPRODUCTIVE HEALTH': _userSex == 'male' ? <String>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
+      'CARDIOVASCULAR & NEUROLOGICAL HEALTH':
+          pick(['CVD', 'Stroke', 'HeartFailure']),
+      // 'REPRODUCTIVE HEALTH': _userSex == 'male' ? <MapEntry<String, double>>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
     };
   }
 
-  static const Map<String, String> _diseaseDisplayNames = {
+  static const Map<String, String> _healthConditionDisplayNames = {
     'ChronicStress': 'Chronic Stress',
     'PMDD': 'PMDD',
     'T2D': 'Type 2 Diabetes',
     'Metabolic': 'Metabolic Syndrome',
-    'CVD': 'Cardiovascular Disease',
+    'CVD': 'Cardiovascular Health Condition',
     'Stroke': 'Stroke',
     'HeartFailure': 'Heart Failure',
     'Infertility': 'Infertility',
@@ -1125,15 +1285,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // already on a 0-100 scale — verified value-for-value against the web
   // screenshots (e.g. Mood_Score ensemble 72.84 == "Mood Check 72.84%").
   static const List<String> _rppgV8DomainOrder = [
-    'Mood_Score', 'Infertility_Reproductive_Risk',
-    'Focus_Memory', 'Heart_Failure_Alert_Score',
-    'Sleep_Quality', 'Chronic_Stress_Severity',
-    'Mental_Wellness', 'T2D_Metabolic_Risk_Index',
-    'Metabolic_Syndrome_Risk', 'Cardiovascular_Risk_Score',
+    'Mood_Score',
+    'Infertility_Reproductive_Risk',
+    'Focus_Memory',
+    'Heart_Failure_Alert_Score',
+    'Sleep_Quality',
+    'Chronic_Stress_Severity',
+    'Mental_Wellness',
+    'T2D_Metabolic_Risk_Index',
+    'Metabolic_Syndrome_Risk',
+    'Cardiovascular_Risk_Score',
   ];
 
   static const Set<String> _rppgV8WellnessDomains = {
-    'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
+    'Mood_Score',
+    'Focus_Memory',
+    'Sleep_Quality',
+    'Mental_Wellness',
   };
 
   static const Map<String, String> _rppgV8DisplayNames = {
@@ -1146,12 +1314,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     'Chronic_Stress_Severity': 'Chronic Stress',
     'T2D_Metabolic_Risk_Index': 'Type 2 Diabetes',
     'Metabolic_Syndrome_Risk': 'Metabolic Syndrome',
-    'Cardiovascular_Risk_Score': 'Cardiovascular Disease',
+    'Cardiovascular_Risk_Score': 'Cardiovascular Health Condition',
   };
 
   // Wellness-domain scores are "the higher the better" (Mood/Focus/Sleep/
   // Mental Wellness), so they need their own label scale distinct from the
-  // disease-severity scale (Minimal/Mild/Moderate/Severe/Extreme) used for
+  // healthCondition-severity scale (Minimal/Mild/Moderate/Severe/Extreme) used for
   // the other 6 domains.
   static String _wellnessLabel(double score) {
     if (score >= 80) return 'Excellent';
@@ -1161,9 +1329,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return 'Poor';
   }
 
-  // 4 cards per row (was 3) — matches the web layout. Any partial trailing
-  // row is padded out with empty Expanded slots so the last row's cards
-  // stay the same width as a full row instead of stretching wider.
+  // 4 cards per row — the usual dashboard layout. Any partial trailing row
+  // is padded with empty slots so the last row's cards keep the same width.
   Widget _diseaseCardGrid(List<MapEntry<String, double>> entries) {
     final rows = <Widget>[];
     for (int i = 0; i < entries.length; i += 4) {
@@ -1171,10 +1338,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       rows.add(IntrinsicHeight(
         child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (int j = 0; j < chunk.length; j++) ...[
-            Expanded(child: _DiseaseScoreCard(
-                label: _diseaseDisplayNames[chunk[j].key] ?? chunk[j].key,
+            Expanded(
+              child: _DiseaseScoreCard(
+                label:
+                    _healthConditionDisplayNames[chunk[j].key] ?? chunk[j].key,
                 score: chunk[j].value,
-                wellness: _rppgV8WellnessDomains.contains(chunk[j].key))),
+                wellness: _rppgV8WellnessDomains.contains(chunk[j].key),
+              ),
+            ),
             if (j < chunk.length - 1) const SizedBox(width: 6),
           ],
           for (int k = chunk.length; k < 4; k++) ...[
@@ -1195,18 +1366,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // The rPPG / HRV Passive Sensing block renders the latest V8 session
   // metrics (flat key → percentage map) straight from getPassiveSensingSummary().
   Widget _passiveSensingSection() {
-    final regressionMap = (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
+    final regressionMap =
+        (_passiveSensing?['regression'] as Map<String, dynamic>?) ?? {};
     final nSessions = _passiveSensing?['nSessions'] as int? ?? 0;
 
     // Only render domains the backend actually scored — nothing invented.
     final available = _rppgV8DomainOrder.where((k) {
+      if (_userSex == 'male' && k == 'Infertility_Reproductive_Risk')
+        return false;
       final v = regressionMap[k];
       return v is Map && (v['ensemble'] != null || v['predictions'] != null);
     }).toList();
     if (available.isEmpty) return const SizedBox.shrink();
 
     const wellnessColor = Color(0xFF3A7BD5);
-    const diseaseColor  = Color(0xFFB8860B);
+    const healthConditionColor = Color(0xFFB8860B);
 
     double? valueFor(Map m) {
       final ensemble = m['ensemble'];
@@ -1229,7 +1403,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final label = isWellness
           ? _wellnessLabel(score)
           : ApiService.getSeverityLevel((score / 100).clamp(0.0, 1.0));
-      final color = isWellness ? wellnessColor : diseaseColor;
+      final color = isWellness ? wellnessColor : healthConditionColor;
       return Expanded(
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
@@ -1238,15 +1412,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
               borderRadius: BorderRadius.circular(10)),
           child: Column(children: [
             Text(_rppgV8DisplayNames[key] ?? key,
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600,
+                style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
                     color: AppColors.textDark),
-                textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis),
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis),
             const SizedBox(height: 6),
             Text('$pctText%',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+                style: TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.w800, color: color)),
             const SizedBox(height: 2),
             Text(label,
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+                style: TextStyle(
+                    fontSize: 11, fontWeight: FontWeight.w600, color: color)),
           ]),
         ),
       );
@@ -1268,17 +1448,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.camera_alt_outlined, size: 16, color: Color(0xFF3A7BD5)),
+          const Icon(Icons.camera_alt_outlined,
+              size: 16, color: Color(0xFF3A7BD5)),
           const SizedBox(width: 8),
           Expanded(
             child: Text('rPPG / HRV Passive Sensing',
-                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800,
+                style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
                     color: AppColors.textDark),
-                maxLines: 2, overflow: TextOverflow.ellipsis),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis),
           ),
           const SizedBox(width: 8),
           Text('$nSessions sessions',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.primary,
+              style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.primary,
                   fontWeight: FontWeight.w600)),
         ]),
         const SizedBox(height: 10),
@@ -1289,15 +1475,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildSourceBreakdown() {
     if (_loadingPredictions &&
-        _symptomIntensity == null && _menstrualPredictions == null &&
-        _rppgMetabolic == null && _rppgStress == null && _moodPredictions == null) {
+        _symptomIntensity == null &&
+        _menstrualPredictions == null &&
+        _rppgMetabolic == null &&
+        _rppgStress == null &&
+        _moodPredictions == null) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 20),
-        child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+        child:
+            Center(child: CircularProgressIndicator(color: AppColors.primary)),
       );
     }
 
-    Widget section(String title, IconData icon, Color color, Map<String, dynamic>? source,
+    Widget section(
+        String title, IconData icon, Color color, Map<String, dynamic>? source,
         {String scoreKey = 'score'}) {
       if (source == null || source.isEmpty) return const SizedBox.shrink();
       final entries = source.entries.where((e) => e.value is Map).toList();
@@ -1311,7 +1502,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           final m = e.value as Map;
           final raw = (m[scoreKey] ?? m['risk_score'] ?? m['score']);
           final score = (raw is num) ? raw.toDouble() : 0.0;
-          final pct = score > 1 ? score.round().clamp(0, 100) : (score * 100).round().clamp(0, 100);
+          final pct = score > 1
+              ? score.round().clamp(0, 100)
+              : (score * 100).round().clamp(0, 100);
           return Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
@@ -1319,17 +1512,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   color: color.withOpacity(0.08),
                   borderRadius: BorderRadius.circular(10)),
               child: Column(children: [
-                Text(_diseaseDisplayNames[e.key] ?? e.key,
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600,
+                Text(_healthConditionDisplayNames[e.key] ?? e.key,
+                    style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
                         color: AppColors.textDark),
-                    textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 6),
                 Text('$pct%',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+                    style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: color)),
               ]),
             ),
           );
         }
+
         rows.add(Row(children: [
           cell(a),
           const SizedBox(width: 8),
@@ -1346,9 +1547,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(title,
-                  style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800,
+                  style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w800,
                       color: AppColors.textDark),
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
             ),
           ]),
           const SizedBox(height: 10),
@@ -1361,14 +1565,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _passiveSensingSection(),
       section('Symptom Intensity', Icons.assignment_turned_in_outlined,
           const Color(0xFF2E8B7A), _symptomIntensity),
-      section('Menstrual Health', Icons.favorite_outline,
-          const Color(0xFF7B5EA7), _menstrualPredictions, scoreKey: 'risk_score'),
-      section('rPPG / Heart Rate Variability — Metabolic & Cardio', Icons.camera_alt_outlined,
-          const Color(0xFF3A7BD5), _rppgMetabolic, scoreKey: 'risk_score'),
-      section('rPPG / Heart Rate Variability — Stress & Reproductive', Icons.camera_alt_outlined,
-          const Color(0xFF3A7BD5), _rppgStress, scoreKey: 'risk_score'),
+      if (_userSex != 'male')
+        section('Menstrual Health', Icons.favorite_outline,
+            const Color(0xFF7B5EA7), _maleFilter(_menstrualPredictions),
+            scoreKey: 'risk_score'),
+      section('rPPG / Heart Rate Variability — Metabolic & Cardio',
+          Icons.camera_alt_outlined, const Color(0xFF3A7BD5), _rppgMetabolic,
+          scoreKey: 'risk_score'),
+      if (_userSex != 'male')
+        section('rPPG / Heart Rate Variability — Stress & Reproductive',
+            Icons.camera_alt_outlined, const Color(0xFF3A7BD5), _rppgStress,
+            scoreKey: 'risk_score'),
       section('Mood Analysis', Icons.psychology_alt_outlined,
-          const Color(0xFF9C6ADE), _moodPredictions, scoreKey: 'risk_score'),
+          const Color(0xFF9C6ADE), _maleFilter(_moodPredictions),
+          scoreKey: 'risk_score'),
     ];
     final visible = children.where((w) => w is! SizedBox).toList();
 
@@ -1376,10 +1586,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-            color: AppColors.surfaceLight, borderRadius: BorderRadius.circular(10)),
+            color: AppColors.surfaceLight,
+            borderRadius: BorderRadius.circular(10)),
         child: const Text(
           'No source data yet. Complete check-ins, log a cycle, or capture HRV to see the breakdown.',
-          style: AppTextStyles.smallText, textAlign: TextAlign.center,
+          style: AppTextStyles.smallText,
+          textAlign: TextAlign.center,
         ),
       );
     }
@@ -1389,15 +1601,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // ── quick actions — plain list card matching web exactly ──────────────────
 
   Widget _buildQuickActionsCard(BuildContext context) {
+    Widget row({
+      required IconData icon,
+      required Color iconColor,
+      required String label,
+      required String subtitle,
+      required bool done,
+      required VoidCallback onTap,
+      bool highlight = false,
+    }) =>
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: highlight
+                ? AppColors.primary.withOpacity(0.07)
+                : AppColors.surfaceLight,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+                color: highlight
+                    ? AppColors.primary.withOpacity(0.3)
+                    : AppColors.cardBorder),
+          ),
+          child: ToolStatusRow(
+            icon: icon,
+            iconColor: iconColor,
+            label: label,
+            subtitle: subtitle,
+            done: done,
+            onTap: onTap,
+          ),
+        );
+
     final rows = <Widget>[
-      _QuickActionRow(
+      row(
         icon: Icons.wb_sunny_outlined,
-        iconColor: AppColors.riskLow,
-        title: _morningStatus == 'complete' ? 'Morning done ✓' : 'Morning Check-In',
+        iconColor: Colors.orange,
+        label: 'Morning Check-In',
         subtitle: _morningStatus == 'complete'
-            ? 'See you this evening'
+            ? 'Done'
             : 'Rate fatigue & pelvic pressure',
-        highlighted: _morningStatus == 'complete',
+        done: _morningStatus == 'complete',
         onTap: () async {
           await Navigator.pushNamed(context, AppRoutes.morningCheckin);
           _loadTodayStatus();
@@ -1405,34 +1648,93 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _loadTodaySummary();
         },
       ),
-      if (_eveningStatus != 'complete')
-        _QuickActionRow(
-          icon: Icons.nightlight_round,
-          iconColor: AppColors.primary,
-          title: 'Evening Check-In',
-          subtitle: 'Rate breast soreness & acne',
-          onTap: () async {
-            await Navigator.pushNamed(context, AppRoutes.eveningCheckin);
-            _loadTodayStatus();
-            _loadComprehensivePrediction();
-            _loadTodaySummary();
-          },
-        ),
+      // Evening Check-In stays visible even after it is completed so it can
+      // always be found again (it previously disappeared).
+      row(
+        icon: Icons.nightlight_round,
+        iconColor: AppColors.primary,
+        label: 'Evening Check-In',
+        subtitle: _eveningStatus == 'complete'
+            ? 'Done'
+            : 'Rate evening symptoms & mood',
+        done: _eveningStatus == 'complete',
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.eveningCheckin);
+          _loadTodayStatus();
+          _loadComprehensivePrediction();
+          _loadTodaySummary();
+        },
+      ),
+      row(
+        icon: Icons.sensors,
+        iconColor: const Color(0xFFE53E7A),
+        label: 'Passive Sensing (rPPG)',
+        subtitle: 'History · latest session · 18+ physiological metrics',
+        done: false,
+        highlight: true,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.sensor);
+          _loadPassiveSensing();
+          _loadAllPredictions();
+          _loadComprehensivePrediction();
+          _loadTodaySummary();
+        },
+      ),
+      row(
+        icon: Icons.favorite_border,
+        iconColor: const Color(0xFFE53E7A),
+        label: 'Measure HRV',
+        subtitle: _latestRmssd != null
+            ? 'Last RMSSD ${_latestRmssd!.toStringAsFixed(0)} ms'
+            : 'Capture heart rate variability',
+        done: _latestRmssd != null &&
+            _latestRmssdAt != null &&
+            DateTime.now().difference(_latestRmssdAt!).inHours < 24,
+        onTap: _openHrvCapture,
+      ),
       if (_userSex != 'male')
-        _QuickActionRow(
+        row(
           icon: Icons.calendar_today_outlined,
-          iconColor: const Color(0xFF1565C0),
-          title: 'Period Tracking',
-          subtitle: 'Cycle Length · CLV · No irregularity detected',
+          iconColor: const Color(0xFF9C27B0),
+          label: 'Period Tracking',
+          subtitle: 'Length of cycle · CLV · Total Menses Score',
+          done: false,
           onTap: () => Navigator.pushNamed(context, AppRoutes.periodLog),
         ),
-      _QuickActionRow(
+      row(
+        icon: Icons.content_cut_outlined,
+        iconColor: const Color(0xFF1565C0),
+        label: _userSex == 'male' ? 'Androgenic Hair Pattern' : 'Weekly Tools',
+        subtitle: _mfgDone
+            ? 'Done'
+            : (_userSex == 'male'
+                ? 'Hair pattern & PHQ-4'
+                : 'Hirsutism (mFG) & PHQ-4'),
+        done: _mfgDone,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.weeklyTools);
+          _loadToolsCompletion();
+        },
+      ),
+      row(
+        icon: Icons.checklist_rtl_outlined,
+        iconColor: const Color(0xFFEF6C00),
+        label: 'Daily Check-In',
+        subtitle: (_phq4Done && _sleepDone)
+            ? 'Done'
+            : 'Mental Wellness · Sleep Quality',
+        done: _phq4Done && _sleepDone,
+        onTap: () async {
+          await Navigator.pushNamed(context, AppRoutes.dailyTools);
+          _loadToolsCompletion();
+        },
+      ),
+      row(
         icon: Icons.bolt_outlined,
         iconColor: const Color(0xFF7B5EA7),
-        title: 'Daily Continuous check-in',
-        subtitle: _moodDone && _focusDone
-            ? 'All continuous check-ins done'
-            : 'Hourly tracking & 4-hourly tracking',
+        label: 'Daily Continuous Check-In',
+        subtitle:
+            (_moodDone && _focusDone) ? 'Done' : 'Hourly & 4-hourly tracking',
         done: _moodDone && _focusDone,
         onTap: () async {
           await Navigator.pushNamed(context, AppRoutes.continuousTools);
@@ -1440,66 +1742,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _loadMoodCheckToday();
         },
       ),
-      _QuickActionRow(
-        icon: Icons.build_outlined,
-        iconColor: const Color(0xFF1565C0),
-        title: 'Daily Tools check-in',
-        subtitle: _phq4Done && _sleepDone
-            ? 'All daily tools done for today'
-            : 'Mood, sleep, focus and mental wellness',
-        done: _phq4Done && _sleepDone,
-        onTap: () async {
-          await Navigator.pushNamed(context, AppRoutes.dailyTools);
-          _loadToolsCompletion();
-        },
-      ),
-      _QuickActionRow(
-        icon: Icons.assignment_turned_in_outlined,
-        iconColor: const Color(0xFF2E8B7A),
-        title: _userSex == 'male' ? 'Androgenic Hair Pattern' : 'Weekly Tools',
-        subtitle: _userSex == 'male'
-            ? (_mfgDone ? 'Androgenic hair pattern done for this week' : 'Track hair pattern & PHQ-4 due')
-            : (_mfgDone ? 'mFG done for this week' : 'mFG & PHQ-4 due'),
-        done: _mfgDone,
-        onTap: () async {
-          await Navigator.pushNamed(context, AppRoutes.weeklyTools);
-          _loadToolsCompletion();
-        },
-      ),
-      _QuickActionRow(
+      row(
         icon: Icons.show_chart,
-        iconColor: const Color(0xFF2E8B7A),
-        title: 'Measure rPPG HRV',
-        subtitle: 'rPPG Passive Sensing (Capture Raw rPPG Signals — More than 18 physiological metrics)',
-        onTap: () => Navigator.pushNamed(context, AppRoutes.sensor),
-      ),
-      _QuickActionRow(
-        icon: Icons.camera_alt_outlined,
-        iconColor: const Color(0xFF3A7BD5),
-        title: 'Measure HRV',
-        subtitle: 'Capture heart rate variability',
-        onTap: _openHrvCapture,
-      ),
-      _QuickActionRow(
-        icon: Icons.bar_chart_outlined,
-        iconColor: const Color(0xFF3A7BD5),
-        title: 'Risk Trends',
+        iconColor: AppColors.riskLow,
+        label: 'Risk Trends',
         subtitle: 'View your history',
+        done: false,
         onTap: () => Navigator.pushNamed(context, AppRoutes.riskTrend),
       ),
     ];
 
     return Column(children: [
       for (var i = 0; i < rows.length; i++) ...[
-        Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-              color: AppColors.surfaceWhite,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.cardBorder)),
-          clipBehavior: Clip.antiAlias,
-          child: rows[i],
-        ),
+        rows[i],
         if (i < rows.length - 1) const SizedBox(height: 10),
       ],
     ]);
@@ -1516,9 +1771,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.warningAmber.withOpacity(0.3))),
         child: const Row(children: [
-          Icon(Icons.warning_amber_outlined, size: 16, color: AppColors.warningAmber),
+          Icon(Icons.warning_amber_outlined,
+              size: 16, color: AppColors.warningAmber),
           SizedBox(width: 8),
-          Expanded(child: Text(
+          Expanded(
+              child: Text(
             'You missed a check-in yesterday. Keep your streak going today!',
             style: TextStyle(fontSize: 13, color: AppColors.warningAmber),
           )),
@@ -1537,9 +1794,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.riskHigh.withOpacity(0.3))),
         child: Row(children: [
-          const Icon(Icons.wifi_off_outlined, size: 16, color: AppColors.riskHigh),
+          const Icon(Icons.wifi_off_outlined,
+              size: 16, color: AppColors.riskHigh),
           const SizedBox(width: 8),
-          Expanded(child: Text(
+          Expanded(
+              child: Text(
             _todayStatusError!,
             style: const TextStyle(fontSize: 13, color: AppColors.riskHigh),
           )),
@@ -1550,7 +1809,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap),
             child: const Text('Retry',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.riskHigh)),
           ),
         ]),
@@ -1563,23 +1824,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
               color: AppColors.surfaceWhite,
               border: Border(top: BorderSide(color: AppColors.cardBorder))),
           child: Row(children: [
-            _NavItem(icon: Icons.home_outlined, label: 'Home', active: true, onTap: () {}),
+            _NavItem(
+                icon: Icons.home_outlined,
+                label: 'Home',
+                active: true,
+                onTap: () {}),
             if (_userSex != 'male')
-              _NavItem(icon: Icons.calendar_month_outlined, label: 'Cycle',
-                  onTap: () => Navigator.pushNamed(context, AppRoutes.cycleCalendar)),
-            _NavItem(icon: Icons.chat_outlined, label: 'Messages',
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const ConversationsListScreen()))),
-            _NavItem(icon: Icons.bar_chart_outlined, label: 'Results',
+              _NavItem(
+                  icon: Icons.calendar_month_outlined,
+                  label: 'Cycle',
+                  onTap: () =>
+                      Navigator.pushNamed(context, AppRoutes.cycleCalendar)),
+            _NavItem(
+                icon: Icons.chat_outlined,
+                label: 'Messages',
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const ConversationsListScreen()))),
+            _NavItem(
+                icon: Icons.bar_chart_outlined,
+                label: 'Results',
                 onTap: () => Navigator.pushNamed(context, AppRoutes.riskScore)),
-            _NavItem(icon: Icons.person_outline, label: 'Profile',
+            _NavItem(
+                icon: Icons.person_outline,
+                label: 'Profile',
                 onTap: () => Navigator.pushNamed(context, AppRoutes.profile)),
           ]),
         ),
       );
 }
 
-// ─── Disease score card (left-color-border + badge + % + bar) ─────────────────
+// ─── Health Condition score card (left-color-border + badge + % + bar) ─────────────────
 // Sized to fit 4-across without overflow: tighter padding, smaller fonts,
 // badge wrapped in FittedBox, and the progress bar moved below the percent
 // instead of sitting beside it.
@@ -1609,19 +1885,29 @@ class _DiseaseScoreCard extends StatelessWidget {
   Color get _color {
     if (wellness) {
       switch (_severity) {
-        case 'Excellent': return AppColors.riskLow;
-        case 'Good':     return const Color(0xFF3A7BD5);
-        case 'Fair':     return AppColors.warningAmber;
-        case 'Low':      return const Color(0xFFE85A2A);
-        default:         return AppColors.riskCritical;
+        case 'Excellent':
+          return AppColors.riskLow;
+        case 'Good':
+          return const Color(0xFF3A7BD5);
+        case 'Fair':
+          return AppColors.warningAmber;
+        case 'Low':
+          return const Color(0xFFE85A2A);
+        default:
+          return AppColors.riskCritical;
       }
     }
     switch (_severity) {
-      case 'Minimal':  return AppColors.riskLow;
-      case 'Mild':     return const Color(0xFF3A7BD5);
-      case 'Moderate': return AppColors.warningAmber;
-      case 'Severe':   return AppColors.riskHigh;
-      default:         return AppColors.riskCritical;
+      case 'Minimal':
+        return AppColors.riskLow;
+      case 'Mild':
+        return const Color(0xFF3A7BD5);
+      case 'Moderate':
+        return AppColors.warningAmber;
+      case 'Severe':
+        return AppColors.riskHigh;
+      default:
+        return AppColors.riskCritical;
     }
   }
 
@@ -1637,9 +1923,12 @@ class _DiseaseScoreCard extends StatelessWidget {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(label,
-            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700,
+            style: const TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
                 color: AppColors.textDark),
-            maxLines: 2, overflow: TextOverflow.ellipsis),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis),
         const SizedBox(height: 4),
         FittedBox(
           fit: BoxFit.scaleDown,
@@ -1647,14 +1936,17 @@ class _DiseaseScoreCard extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-                color: _color.withOpacity(0.18), borderRadius: BorderRadius.circular(20)),
+                color: _color.withOpacity(0.18),
+                borderRadius: BorderRadius.circular(20)),
             child: Text(_severity,
-                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: _color)),
+                style: TextStyle(
+                    fontSize: 9, fontWeight: FontWeight.w800, color: _color)),
           ),
         ),
         const SizedBox(height: 6),
         Text('$pct%',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: _color)),
+            style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w800, color: _color)),
         const SizedBox(height: 3),
         ClipRRect(
           borderRadius: BorderRadius.circular(3),
@@ -1669,8 +1961,6 @@ class _DiseaseScoreCard extends StatelessWidget {
     );
   }
 }
-
-// ─── Quick action list row (plain, web-style) ──────────────────────────────
 
 class _QuickActionRow extends StatelessWidget {
   final IconData icon;
@@ -1697,11 +1987,14 @@ class _QuickActionRow extends StatelessWidget {
         onTap: onTap,
         child: Container(
           width: double.infinity,
-          color: highlighted ? AppColors.riskLow.withOpacity(0.06) : Colors.transparent,
+          color: highlighted
+              ? AppColors.riskLow.withOpacity(0.06)
+              : Colors.transparent,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(children: [
             Container(
-              width: 42, height: 42,
+              width: 42,
+              height: 42,
               decoration: BoxDecoration(
                   color: iconColor.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12)),
@@ -1709,32 +2002,43 @@ class _QuickActionRow extends StatelessWidget {
             ),
             const SizedBox(width: 14),
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Flexible(
-                    child: Text(title,
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
-                            color: AppColors.textDark),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Flexible(
+                        child: Text(title,
+                            style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textDark),
+                            overflow: TextOverflow.ellipsis),
+                      ),
+                      if (done == false) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                                color: AppColors.warningAmber,
+                                shape: BoxShape.circle)),
+                      ] else if (done == true) ...[
+                        const SizedBox(width: 6),
+                        const Icon(Icons.check_circle,
+                            size: 15, color: AppColors.riskLow),
+                      ],
+                    ]),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        style: const TextStyle(
+                            fontSize: 12.5, color: AppColors.textMedium),
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis),
-                  ),
-                  if (done == false) ...[
-                    const SizedBox(width: 6),
-                    Container(width: 7, height: 7,
-                        decoration: const BoxDecoration(
-                            color: AppColors.warningAmber, shape: BoxShape.circle)),
-                  ] else if (done == true) ...[
-                    const SizedBox(width: 6),
-                    const Icon(Icons.check_circle, size: 15, color: AppColors.riskLow),
-                  ],
-                ]),
-                const SizedBox(height: 2),
-                Text(subtitle,
-                    style: const TextStyle(fontSize: 12.5, color: AppColors.textMedium),
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
-              ]),
+                  ]),
             ),
             const SizedBox(width: 8),
-            const Icon(Icons.chevron_right, size: 20, color: AppColors.textLight),
+            const Icon(Icons.chevron_right,
+                size: 20, color: AppColors.textLight),
           ]),
         ),
       );
@@ -1753,7 +2057,9 @@ class _GaugePainter extends CustomPainter {
 
     canvas.drawArc(
         Rect.fromCircle(center: Offset(cx, cy), radius: r),
-        math.pi, math.pi, false,
+        math.pi,
+        math.pi,
+        false,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = stroke
@@ -1770,7 +2076,9 @@ class _GaugePainter extends CustomPainter {
     for (final z in zones) {
       canvas.drawArc(
           Rect.fromCircle(center: Offset(cx, cy), radius: r),
-          math.pi + start * math.pi, z.$1 * math.pi, false,
+          math.pi + start * math.pi,
+          z.$1 * math.pi,
+          false,
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeWidth = stroke
@@ -1782,7 +2090,9 @@ class _GaugePainter extends CustomPainter {
     final na = math.pi + value.clamp(0.0, 1.0) * math.pi;
     final nx = cx + (r - 4) * math.cos(na);
     final ny = cy + (r - 4) * math.sin(na);
-    canvas.drawLine(Offset(cx, cy), Offset(nx, ny),
+    canvas.drawLine(
+        Offset(cx, cy),
+        Offset(nx, ny),
         Paint()
           ..color = AppColors.textDark
           ..strokeWidth = 2.5
@@ -1796,11 +2106,16 @@ class _GaugePainter extends CustomPainter {
 
 class _StatCard extends StatelessWidget {
   final String label, value, sub;
-  final bool   isCircle;
+  final bool isCircle;
   final double percent;
-  final int    streak;
-  const _StatCard({required this.label, required this.value, required this.sub,
-      this.isCircle = false, this.percent = 0, this.streak = 0});
+  final int streak;
+  const _StatCard(
+      {required this.label,
+      required this.value,
+      required this.sub,
+      this.isCircle = false,
+      this.percent = 0,
+      this.streak = 0});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1811,100 +2126,86 @@ class _StatCard extends StatelessWidget {
             border: Border.all(color: AppColors.cardBorder)),
         child: isCircle
             ? Row(children: [
-                SizedBox(width: 44, height: 44,
-                    child: CustomPaint(painter: _CirclePainter(percent: percent))),
+                SizedBox(
+                    width: 44,
+                    height: 44,
+                    child:
+                        CustomPaint(painter: _CirclePainter(percent: percent))),
                 const SizedBox(width: 10),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(label, style: AppTextStyles.smallText.copyWith(
-                      color: AppColors.textDark, fontWeight: FontWeight.w700),
-                      overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 2),
-                  Text(sub, style: AppTextStyles.smallText.copyWith(
-                      color: AppColors.textMedium), overflow: TextOverflow.ellipsis),
-                ])),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(label,
+                          style: AppTextStyles.smallText.copyWith(
+                              color: AppColors.textDark,
+                              fontWeight: FontWeight.w700),
+                          overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 2),
+                      Text(value,
+                          style: AppTextStyles.smallText.copyWith(
+                              color: AppColors.textDark,
+                              fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 2),
+                      Text(sub,
+                          style: AppTextStyles.smallText
+                              .copyWith(color: AppColors.textMedium),
+                          overflow: TextOverflow.ellipsis),
+                    ])),
               ])
-            : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Builder(builder: (_) {
-                    final s = streak;
-                    Color c;
-                    if (s <= 10) {
-                      c = Colors.orange;
-                    } else if (s <= 20) {
-                      c = const Color(0xFFC6B400);
-                    } else if (s <= 30) {
-                      c = AppColors.riskLow;
-                    } else {
-                      c = AppColors.textDark;
-                    }
-                    return Text.rich(TextSpan(children: [
-                      TextSpan(text: '$s', style: TextStyle(
-                          fontSize: 28, fontWeight: FontWeight.w800, color: c)),
-                      const TextSpan(text: '/30', style: TextStyle(
-                          fontSize: 28, fontWeight: FontWeight.w800, color: AppColors.textDark)),
-                    ]));
-                  }),
-                  const SizedBox(width: 4),
-                  Padding(padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(sub, style: AppTextStyles.cardSubtitle)),
-                ]),
-                const SizedBox(height: 4),
-                Text(label, style: AppTextStyles.cardSubtitle.copyWith(
-                    color: AppColors.textDark, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 8),
-                Column(children: [
-                  Row(children: List.generate(8, (i) => Expanded(
-                    child: Container(
-                      margin: EdgeInsets.only(right: i < 7 ? 3 : 0),
-                      height: 6,
-                      decoration: BoxDecoration(
-                          color: i < streak.clamp(0, 30)
-                              ? AppColors.primary : AppColors.progressBg,
-                          borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ))),
-                  const SizedBox(height: 3),
-                  Row(children: List.generate(8, (i) => Expanded(
-                    child: Container(
-                      margin: EdgeInsets.only(right: i < 7 ? 3 : 0),
-                      height: 6,
-                      decoration: BoxDecoration(
-                          color: (8 + i) < streak.clamp(0, 30)
-                              ? AppColors.primary : AppColors.progressBg,
-                          borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ))),
-                  const SizedBox(height: 3),
-                  Row(children: List.generate(8, (i) => Expanded(
-                    child: Container(
-                      margin: EdgeInsets.only(right: i < 7 ? 3 : 0),
-                      height: 6,
-                      decoration: BoxDecoration(
-                          color: (16 + i) < streak.clamp(0, 30)
-                              ? AppColors.primary : AppColors.progressBg,
-                          borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ))),
-                  const SizedBox(height: 3),
-                  Row(children: List.generate(6, (i) => Expanded(
-                    child: Container(
-                      margin: EdgeInsets.only(right: i < 5 ? 3 : 0),
-                      height: 6,
-                      decoration: BoxDecoration(
-                          color: (24 + i) < streak.clamp(0, 30)
-                              ? AppColors.primary : AppColors.progressBg,
-                          borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ))),
-                ]),
-                if (streak > 30) ...[
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: '$streak',
+                        style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w800,
+                            color: _streakColor)),
+                    const TextSpan(
+                        text: '/30',
+                        style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.textDark)),
+                  ])),
                   const SizedBox(height: 4),
-                  Text('+${streak - 30} more beyond 30 days',
+                  Text(label,
                       style: AppTextStyles.smallText.copyWith(
-                          color: AppColors.primary, fontWeight: FontWeight.w700)),
+                          color: AppColors.textDark,
+                          fontWeight: FontWeight.w700),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 6),
+                  _streakBar(),
                 ],
-              ]),
+              ),
+      );
+
+  Color get _streakColor {
+    if (streak <= 10) return Colors.orange;
+    if (streak <= 20) return const Color(0xFFC6B400);
+    if (streak <= 30) return AppColors.riskLow;
+    return AppColors.textDark;
+  }
+
+  // One compact 30-day segmented track keeps the streak card the same
+  // height as the Data Completeness card.
+  Widget _streakBar() => Row(
+        children: List.generate(30, (i) {
+          final filled = i < streak.clamp(0, 30);
+          return Expanded(
+            child: Container(
+              margin: EdgeInsets.only(right: i < 29 ? 2 : 0),
+              height: 6,
+              decoration: BoxDecoration(
+                  color: filled ? AppColors.primary : AppColors.progressBg,
+                  borderRadius: BorderRadius.circular(2)),
+            ),
+          );
+        }),
       );
 }
 
@@ -1916,18 +2217,32 @@ class _CirclePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
     final r = size.width / 2 - 3;
-    canvas.drawCircle(c, r,
-        Paint()..style = PaintingStyle.stroke..strokeWidth = 4..color = AppColors.cardBorder);
-    canvas.drawArc(Rect.fromCircle(center: c, radius: r),
-        -math.pi / 2, 2 * math.pi * percent, false,
+    canvas.drawCircle(
+        c,
+        r,
         Paint()
-          ..style = PaintingStyle.stroke..strokeWidth = 4
-          ..strokeCap = StrokeCap.round..color = AppColors.primary);
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..color = AppColors.cardBorder);
+    canvas.drawArc(
+        Rect.fromCircle(center: c, radius: r),
+        -math.pi / 2,
+        2 * math.pi * percent,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..strokeCap = StrokeCap.round
+          ..color = AppColors.primary);
     final tp = TextPainter(
-        text: TextSpan(text: '${(percent * 100).round()}%',
-            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800,
+        text: TextSpan(
+            text: '${(percent * 100).round()}%',
+            style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
                 color: AppColors.textDark)),
-        textDirection: TextDirection.ltr)..layout();
+        textDirection: TextDirection.ltr)
+      ..layout();
     tp.paint(canvas, Offset(c.dx - tp.width / 2, c.dy - tp.height / 2));
   }
 
@@ -1939,20 +2254,21 @@ class _CirclePainter extends CustomPainter {
 // Today's Summary — WEB-STYLE 4×2 GRID
 // Row 1: HRV, Mood, Fatigue, Type 2 Diabetes
 // Row 2: Cardiovascular, Chronic Stress, Infertility, Depression
-// Each tile: icon on top, big bold number, colored severity word, disease
+// Each tile: icon on top, big bold number, colored severity word, healthCondition
 // label underneath — matching the web card exactly (image reference).
 // Morning/Evening "Done" pills sit below the grid, also matching web.
 // ══════════════════════════════════════════════════════════════════════════════
 class _TodaySummaryCard extends StatelessWidget {
   final String morningStatus, eveningStatus;
-  final bool   loading;
-  final bool   loadingSummary;
+  final bool loading;
+  final bool loadingSummary;
   final Map<String, dynamic>? summary;
   final Map<String, dynamic>? moodToday;
   final String? moodSeverity;
   final double? moodCheckValence;
-  final double?   latestRmssd;
+  final double? latestRmssd;
   final DateTime? latestRmssdAt;
+  final bool isMale;
   final Map<String, dynamic>? moodPredictions;
   final Map<String, dynamic>? rppgMetabolic;
   final Map<String, dynamic>? rppgStress;
@@ -1969,13 +2285,14 @@ class _TodaySummaryCard extends StatelessWidget {
     this.moodCheckValence,
     this.latestRmssd,
     this.latestRmssdAt,
+    this.isMale = false,
     this.moodPredictions,
     this.rppgMetabolic,
     this.rppgStress,
     this.perDiseaseScores,
   });
 
-  static const Map<String, String> _diseaseLabels = <String, String>{
+  static const Map<String, String> _healthConditionLabels = <String, String>{
     'cvd': 'Cardiovascular',
     'cardiovascular': 'Cardiovascular',
     't2d': 'Type 2 Diabetes',
@@ -2010,15 +2327,22 @@ class _TodaySummaryCard extends StatelessWidget {
     return 'Extremely Low';
   }
 
-  String _fatigueMeaning(double f) => f <= 3 ? 'Good · lots of energy' : f <= 6 ? 'Tired · mid-day feeling' : 'Exhausted · low energy';
-  Color  _fatigueColor(double f)   =>
-      f <= 3 ? AppColors.riskLow : f <= 6 ? AppColors.warningAmber : AppColors.riskHigh;
+  String _fatigueMeaning(double f) => f <= 3
+      ? 'Good · lots of energy'
+      : f <= 6
+          ? 'Tired · mid-day feeling'
+          : 'Exhausted · low energy';
+  Color _fatigueColor(double f) => f <= 3
+      ? AppColors.riskLow
+      : f <= 6
+          ? AppColors.warningAmber
+          : AppColors.riskHigh;
 
-  _MetricData _diseaseMetricFromComprehensive(String label) {
+  _MetricData _healthConditionMetricFromComprehensive(String label) {
     if (perDiseaseScores == null) return const _MetricData.unavailable();
     for (final entry in perDiseaseScores!.entries) {
       final normalizedKey = entry.key.toString().toLowerCase();
-      final match = _diseaseLabels[normalizedKey] == label ||
+      final match = _healthConditionLabels[normalizedKey] == label ||
           entry.key.toString() == label;
       if (!match) continue;
       final score = entry.value;
@@ -2026,37 +2350,43 @@ class _TodaySummaryCard extends StatelessWidget {
       final pct = (score.toDouble() * 100).round().clamp(0, 100);
       final severity = ApiService.getSeverityLevel(score.toDouble());
       return _MetricData(
-          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+          value: '$pct%',
+          meaning: severity,
+          color: ApiService.getSeverityColor(severity));
     }
     return const _MetricData.unavailable();
   }
 
-  _MetricData _diseaseMetricByKey(String key) {
+  _MetricData _healthConditionMetricByKey(String key) {
     if (perDiseaseScores == null) return const _MetricData.unavailable();
     final v = perDiseaseScores![key];
     if (v is num && v > 0) {
       final pct = (v * 100).round().clamp(0, 100);
       final severity = ApiService.getSeverityLevel(v.toDouble());
       return _MetricData(
-          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+          value: '$pct%',
+          meaning: severity,
+          color: ApiService.getSeverityColor(severity));
     }
     return const _MetricData.unavailable();
   }
 
-  _MetricData _diseaseMetricFromMood(String key) {
+  _MetricData _healthConditionMetricFromMood(String key) {
     final val = moodPredictions?[key];
     if (val is Map && val['risk_score'] != null) {
       final score = (val['risk_score'] as num).toDouble();
       final pct = (score * 100).round().clamp(0, 100);
       final severity = ApiService.getSeverityLevel(score);
       return _MetricData(
-          value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+          value: '$pct%',
+          meaning: severity,
+          color: ApiService.getSeverityColor(severity));
     }
     return const _MetricData.unavailable();
   }
 
   _MetricData _infertilityMetric() {
-    final byComprehensive = _diseaseMetricByKey('Infertility');
+    final byComprehensive = _healthConditionMetricByKey('Infertility');
     if (byComprehensive.available) return byComprehensive;
     final inf = rppgStress?['Infertility'];
     if (inf is Map) {
@@ -2066,7 +2396,9 @@ class _TodaySummaryCard extends StatelessWidget {
         final pct = (score * 100).round().clamp(0, 100);
         final severity = ApiService.getSeverityLevel(score);
         return _MetricData(
-            value: '$pct%', meaning: severity, color: ApiService.getSeverityColor(severity));
+            value: '$pct%',
+            meaning: severity,
+            color: ApiService.getSeverityColor(severity));
       }
     }
     return const _MetricData.unavailable();
@@ -2077,34 +2409,52 @@ class _TodaySummaryCard extends StatelessWidget {
     if (loading) {
       return Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: AppColors.surfaceWhite,
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: AppColors.cardBorder)),
-        child: const Center(child: SizedBox(height: 20, width: 20,
-            child: CircularProgressIndicator(strokeWidth: 2))),
+        child: const Center(
+            child: SizedBox(
+                height: 20,
+                width: 20,
+                child: CircularProgressIndicator(strokeWidth: 2))),
       );
     }
-    final bothDone       = morningStatus == 'complete' && eveningStatus == 'complete';
-    final neitherStarted = morningStatus == 'pending'  && eveningStatus == 'pending';
+    final bothDone = morningStatus == 'complete' && eveningStatus == 'complete';
+    final neitherStarted =
+        morningStatus == 'pending' && eveningStatus == 'pending';
 
     if (neitherStarted) {
       return Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: AppColors.surfaceWhite,
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: AppColors.cardBorder)),
         child: const Row(children: [
           Icon(Icons.info_outline, size: 15, color: AppColors.textMedium),
           SizedBox(width: 6),
-          Expanded(child: Text('Complete your check-ins to see today\'s summary',
-              style: AppTextStyles.cardSubtitle)),
+          Expanded(
+              child: Text('Complete your check-ins to see today\'s summary',
+                  style: AppTextStyles.cardSubtitle)),
         ]),
       );
     }
 
-    final hrvRmssdToday = (summary?['hrv_rmssd_ms'] as num?)?.toDouble();
-    final fatigue        = (summary?['fatigue_mfi5_vas'] as num?)?.toDouble();
-    final rmssd          = hrvRmssdToday ?? latestRmssd;
+    double? _numFrom(dynamic v) => v is num ? v.toDouble() : null;
+
+    final hrvRmssdToday = _numFrom(summary?['hrv_rmssd_ms']) ??
+        _numFrom(summary?['hrv_rmssd']) ??
+        _numFrom(summary?['rmssd']);
+    // Fatigue has been persisted under different keys across check-in
+    // versions (fatigue_mfi5_vas / fatigue_vas / mental_fatigue). Read them
+    // all so the tile is populated whenever any fatigue answer exists today.
+    final fatigue = _numFrom(summary?['fatigue_mfi5_vas']) ??
+        _numFrom(summary?['fatigue_vas']) ??
+        _numFrom(summary?['fatigue']) ??
+        _numFrom(moodToday?['mental_fatigue']) ??
+        _numFrom(moodToday?['mentalFatigue']);
+    final rmssd = hrvRmssdToday ?? latestRmssd;
 
     final hrvMetric = rmssd != null
         ? _MetricData(
@@ -2121,28 +2471,42 @@ class _TodaySummaryCard extends StatelessWidget {
     _MetricData moodMetric;
     if (moodCheckValence != null) {
       final v = moodCheckValence!;
-      final label = v >= 7 ? 'Positive' : v >= 4 ? 'Neutral' : 'Negative';
+      final label = v >= 7
+          ? 'Positive'
+          : v >= 4
+              ? 'Neutral'
+              : 'Negative';
       final color = v >= 7
           ? AppColors.riskLow
-          : v >= 4 ? AppColors.warningAmber : AppColors.riskHigh;
-      moodMetric = _MetricData(value: '${v.round()}', meaning: label, color: color);
+          : v >= 4
+              ? AppColors.warningAmber
+              : AppColors.riskHigh;
+      moodMetric =
+          _MetricData(value: '${v.round()}', meaning: label, color: color);
     } else {
       final phq4Total = _phq4TotalToday();
       if (phq4Total != null) {
         final normalized = (phq4Total / 12).clamp(0.0, 1.0);
         final severity = ApiService.getSeverityLevel(normalized);
         moodMetric = _MetricData(
-            value: '$phq4Total', meaning: severity, color: ApiService.getSeverityColor(severity));
+            value: '$phq4Total',
+            meaning: severity,
+            color: ApiService.getSeverityColor(severity));
       } else {
-        final valence = moodToday?['affect_valence'] ?? moodToday?['affectValence'];
+        final valence =
+            moodToday?['affect_valence'] ?? moodToday?['affectValence'];
         if (valence is num) {
           final v = valence.round();
           const valenceLabels = {1: 'Negative', 2: 'Neutral', 3: 'Positive'};
           moodMetric = _MetricData(
-              value: '$v', meaning: valenceLabels[v] ?? '—', color: AppColors.textMedium);
+              value: '$v',
+              meaning: valenceLabels[v] ?? '—',
+              color: AppColors.textMedium);
         } else if (moodSeverity != null && moodSeverity!.isNotEmpty) {
           moodMetric = _MetricData(
-              value: moodSeverity!, meaning: '', color: ApiService.getSeverityColor(moodSeverity!));
+              value: moodSeverity!,
+              meaning: '',
+              color: ApiService.getSeverityColor(moodSeverity!));
         } else {
           moodMetric = const _MetricData.unavailable();
         }
@@ -2156,14 +2520,52 @@ class _TodaySummaryCard extends StatelessWidget {
             color: _fatigueColor(fatigue))
         : const _MetricData.unavailable();
 
-    final cvdMetric         = _diseaseMetricByKey('CVD');
+    final cvdMetric = _healthConditionMetricByKey('CVD');
     final infertilityMetric = _infertilityMetric();
-    final t2dMetric         = _diseaseMetricByKey('T2D');
-    final stressMetric      = () {
-      final byComprehensive = _diseaseMetricByKey('ChronicStress');
-      return byComprehensive.available ? byComprehensive : _diseaseMetricFromMood('ChronicStress');
+    final t2dMetric = _healthConditionMetricByKey('T2D');
+    final stressMetric = () {
+      final byComprehensive = _healthConditionMetricByKey('ChronicStress');
+      return byComprehensive.available
+          ? byComprehensive
+          : _healthConditionMetricFromMood('ChronicStress');
     }();
-    final depressionMetric  = _diseaseMetricFromMood('Depression');
+    final depressionMetric = _healthConditionMetricFromMood('Depression');
+
+    final heartFailureMetric = _healthConditionMetricByKey('HeartFailure');
+
+    // Each tile keeps the web order, but on narrow phones the grid drops
+    // from 4 columns to 2 so nothing is squeezed or clipped (the old fixed
+    // 4-across Row was the source of overflow with large system fonts).
+    final tiles = <Widget>[
+      _WebMetricTile(
+          icon: Icons.favorite_border, label: 'HRV', data: hrvMetric),
+      _WebMetricTile(
+          icon: Icons.wb_sunny_outlined, label: 'Mood', data: moodMetric),
+      _WebMetricTile(
+          icon: Icons.trending_up, label: 'Fatigue', data: fatigueMetric),
+      _WebMetricTile(
+          icon: Icons.opacity, label: 'Type 2 Diabetes', data: t2dMetric),
+      _WebMetricTile(
+          icon: Icons.favorite, label: 'Cardiovascular', data: cvdMetric),
+      _WebMetricTile(
+          icon: Icons.psychology_alt_outlined,
+          label: 'Chronic Stress',
+          data: stressMetric),
+      if (isMale)
+        _WebMetricTile(
+            icon: Icons.monitor_heart_outlined,
+            label: 'Heart Failure',
+            data: heartFailureMetric)
+      else
+        _WebMetricTile(
+            icon: Icons.gps_fixed,
+            label: 'Infertility',
+            data: infertilityMetric),
+      _WebMetricTile(
+          icon: Icons.sentiment_dissatisfied_outlined,
+          label: 'Depression',
+          data: depressionMetric),
+    ];
 
     return Container(
       width: double.infinity,
@@ -2176,33 +2578,22 @@ class _TodaySummaryCard extends StatelessWidget {
                   ? AppColors.riskLow.withOpacity(0.3)
                   : AppColors.cardBorder)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Row 1: HRV, Mood, Fatigue, Type 2 Diabetes
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: _WebMetricTile(icon: Icons.favorite_border, label: 'HRV', data: hrvMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.wb_sunny_outlined, label: 'Mood', data: moodMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.trending_up, label: 'Fatigue', data: fatigueMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.opacity, label: 'Type 2 Diabetes', data: t2dMetric)),
+        Column(children: [
+          for (int i = 0; i < tiles.length; i += 4) ...[
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (int j = 0; j < 4; j++) ...[
+                Expanded(
+                    child:
+                        i + j < tiles.length ? tiles[i + j] : const SizedBox()),
+                if (j < 3) const SizedBox(width: 6),
+              ],
+            ]),
+            if (i + 4 < tiles.length) const SizedBox(height: 10),
+          ],
         ]),
-        const SizedBox(height: 10),
-
-        // Row 2: Cardiovascular, Chronic Stress, Infertility, Depression
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: _WebMetricTile(icon: Icons.favorite, label: 'Cardiovascular', data: cvdMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.psychology_alt_outlined, label: 'Chronic Stress', data: stressMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.gps_fixed, label: 'Infertility', data: infertilityMetric)),
-          const SizedBox(width: 6),
-          Expanded(child: _WebMetricTile(icon: Icons.sentiment_dissatisfied_outlined, label: 'Depression', data: depressionMetric)),
-        ]),
-
         const SizedBox(height: 14),
-        Row(children: [
+        Wrap(spacing: 10, runSpacing: 8, children: [
           _StatusPill(label: 'Morning', status: morningStatus),
-          const SizedBox(width: 10),
           _StatusPill(label: 'Evening', status: eveningStatus),
         ]),
       ]),
@@ -2230,7 +2621,7 @@ class _MetricData {
 }
 
 /// Web-style tile: icon on top (no background circle), big bold number,
-/// colored severity word beneath it, disease/metric name label at the very
+/// colored severity word beneath it, healthCondition/metric name label at the very
 /// bottom — sized to fit 4-across without overflow. FittedBox wraps every
 /// text element so a tight column width scales the text down instead of
 /// throwing a RenderFlex overflow.
@@ -2238,7 +2629,8 @@ class _WebMetricTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final _MetricData data;
-  const _WebMetricTile({required this.icon, required this.label, required this.data});
+  const _WebMetricTile(
+      {required this.icon, required this.label, required this.data});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -2257,7 +2649,10 @@ class _WebMetricTile extends StatelessWidget {
               fit: BoxFit.scaleDown,
               child: Text(
                 data.value,
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textDark),
+                style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textDark),
                 maxLines: 1,
               ),
             ),
@@ -2267,7 +2662,10 @@ class _WebMetricTile extends StatelessWidget {
                 fit: BoxFit.scaleDown,
                 child: Text(
                   data.meaning,
-                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: data.color),
+                  style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      color: data.color),
                   maxLines: 1,
                 ),
               ),
@@ -2276,7 +2674,10 @@ class _WebMetricTile extends StatelessWidget {
               fit: BoxFit.scaleDown,
               child: Text(
                 label,
-                style: const TextStyle(fontSize: 9.5, color: AppColors.textMedium, fontWeight: FontWeight.w500),
+                style: const TextStyle(
+                    fontSize: 9.5,
+                    color: AppColors.textMedium,
+                    fontWeight: FontWeight.w500),
                 maxLines: 1,
               ),
             ),
@@ -2291,19 +2692,27 @@ class _StatusPill extends StatelessWidget {
 
   Color get _color {
     switch (status) {
-      case 'complete': return AppColors.riskLow;
-      case 'partial':  return AppColors.warningAmber;
-      case 'missed':   return AppColors.riskHigh;
-      default:         return AppColors.textLight;
+      case 'complete':
+        return AppColors.riskLow;
+      case 'partial':
+        return AppColors.warningAmber;
+      case 'missed':
+        return AppColors.riskHigh;
+      default:
+        return AppColors.textLight;
     }
   }
 
   String get _statusLabel {
     switch (status) {
-      case 'complete': return 'Done';
-      case 'partial':  return 'Partial';
-      case 'missed':   return 'Missed';
-      default:         return 'Pending';
+      case 'complete':
+        return 'Done';
+      case 'partial':
+        return 'Partial';
+      case 'missed':
+        return 'Missed';
+      default:
+        return 'Pending';
     }
   }
 
@@ -2314,22 +2723,28 @@ class _StatusPill extends StatelessWidget {
             color: _color.withOpacity(0.10),
             borderRadius: BorderRadius.circular(20)),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(width: 7, height: 7,
+          Container(
+              width: 7,
+              height: 7,
               decoration: BoxDecoration(color: _color, shape: BoxShape.circle)),
           const SizedBox(width: 6),
           Text('$label: $_statusLabel',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _color)),
+              style: TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w700, color: _color)),
         ]),
       );
 }
 
 class _NavItem extends StatelessWidget {
   final IconData icon;
-  final String   label;
-  final bool     active;
+  final String label;
+  final bool active;
   final VoidCallback onTap;
   const _NavItem({
-    required this.icon, required this.label, required this.onTap, this.active = false,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
   });
 
   @override
@@ -2339,11 +2754,13 @@ class _NavItem extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(children: [
-              Icon(icon, size: 22,
+              Icon(icon,
+                  size: 22,
                   color: active ? AppColors.primary : AppColors.textMedium),
               const SizedBox(height: 3),
               Text(label,
-                  style: TextStyle(fontSize: 11,
+                  style: TextStyle(
+                      fontSize: 11,
                       color: active ? AppColors.primary : AppColors.textMedium,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w600)),
             ]),

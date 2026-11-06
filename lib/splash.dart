@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:shorebird_code_push/shorebird_code_push.dart';
+
 import 'routes.dart';
 import 'api_service.dart';
 
@@ -15,10 +17,18 @@ class _SplashScreenState extends State<SplashScreen>
   late Animation<double> _progressAnimation;
   late Animation<double> _fadeAnimation;
   late Animation<double> _scaleAnimation;
+  UpdateStatus? _updateStatus;
 
   @override
   void initState() {
     super.initState();
+
+    // Non-blocking update check (runs alongside the splash animation).
+    if (ShorebirdUpdater().isAvailable) {
+      ShorebirdUpdater().checkForUpdate().then((status) {
+        _updateStatus = status;
+      }, onError: (Object _) {});
+    }
 
     _progressController = AnimationController(
       vsync: this,
@@ -46,8 +56,26 @@ class _SplashScreenState extends State<SplashScreen>
     _progressController.forward();
     ApiService.wakeUp();
 
-    Future.delayed(const Duration(milliseconds: 2800), () {
-      if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.welcome);
+    Future.delayed(const Duration(milliseconds: 2800), () async {
+      if (!mounted) return;
+
+      // Give a slow update check a short extra window before deciding.
+      var status = _updateStatus;
+      if (status == null && ShorebirdUpdater().isAvailable) {
+        try {
+          status = await ShorebirdUpdater()
+              .checkForUpdate()
+              .timeout(const Duration(seconds: 4));
+        } catch (_) {
+          status = UpdateStatus.unavailable;
+        }
+      }
+      if (!mounted) return;
+
+      final needsUpdate = status == UpdateStatus.outdated ||
+          status == UpdateStatus.restartRequired;
+      Navigator.pushReplacementNamed(
+          context, needsUpdate ? AppRoutes.updateGate : AppRoutes.welcome);
     });
   }
 
@@ -71,8 +99,8 @@ class _SplashScreenState extends State<SplashScreen>
                 scale: _scaleAnimation,
                 child: Container(
                   width: 340,
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 40, vertical: 48),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 40, vertical: 48),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF5F6FA),
                     borderRadius: BorderRadius.circular(28),

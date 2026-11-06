@@ -68,8 +68,8 @@ class _RiskScoreState extends State<RiskScoreScreen>
         _riskTier = (data['risk_tier'] as String?) ?? 'Pending';
         _dataCompletenessPct = (data['data_completeness_pct'] as num?)?.toInt() ?? 0;
 
-        final perDisease = (data['per_disease_scores'] as Map<String, dynamic>?) ?? {};
-        _perDiseaseScores = perDisease.map((k, v) {
+        final perDiseaseScores = (data['per_disease_scores'] as Map<String, dynamic>?) ?? {};
+        _perDiseaseScores = perDiseaseScores.map((k, v) {
           if (v is num) return MapEntry(k, v.toDouble());
           if (v is Map) {
             final s = (v['unified_score'] as num?)?.toDouble()
@@ -349,7 +349,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
     return '${t[0].toUpperCase()}${t.substring(1)} Risk';
   }
 
-  // ── Downstream health conditions ───────────────────────────────────────────────────
+  // ── Downstream healthConditions ───────────────────────────────────────────────────
   static const List<String> _wellnessOrder = [
     'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
   ];
@@ -358,12 +358,12 @@ class _RiskScoreState extends State<RiskScoreScreen>
     'Mood_Score', 'Focus_Memory', 'Sleep_Quality', 'Mental_Wellness',
   };
 
-  static const Map<String, String> _diseaseDisplayNames = {
+  static const Map<String, String> _healthConditionDisplayNames = {
     'ChronicStress': 'Chronic Stress',
     'PMDD': 'PMDD',
     'T2D': 'Type 2 Diabetes',
     'Metabolic': 'Metabolic Syndrome',
-    'CVD': 'Cardiovascular Disease',
+    'CVD': 'Cardiovascular Health Condition',
     'Stroke': 'Stroke',
     'HeartFailure': 'Heart Failure',
     'Infertility': 'Infertility',
@@ -375,7 +375,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
     'Mood_Score': 'Mood Check',
   };
 
-  Map<String, List<MapEntry<String, double>>> _diseaseCategories() {
+  Map<String, List<MapEntry<String, double>>> _healthConditionCategories() {
     List<MapEntry<String, double>> pick(List<String> keys) => keys
         .where((k) => _perDiseaseScores.containsKey(k))
         .map((k) => MapEntry(k, _perDiseaseScores[k]!))
@@ -407,7 +407,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
       'METABOLIC HEALTH': pick(['T2D', 'Metabolic']),
       'CARDIOVASCULAR & NEUROLOGICAL HEALTH':
           pick(['CVD', 'Stroke', 'HeartFailure']),
-      'REPRODUCTIVE HEALTH': _userSex == 'male' ? <String>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
+      'REPRODUCTIVE HEALTH': _userSex == 'male' ? <MapEntry<String, double>>[] : pick(['Infertility', 'Endometrial', 'Dysmenorrhea']),
     };
   }
 
@@ -446,7 +446,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
   }
 
   Widget _buildDownstreamDiseasesCard() {
-    final categories = _diseaseCategories();
+    final categories = _healthConditionCategories();
     final anyData = categories.values.any((l) => l.isNotEmpty);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -474,7 +474,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                 color: AppColors.surfaceLight,
                 borderRadius: BorderRadius.circular(10)),
             child: const Text(
-              'Complete more check-ins to unlock your health conditions risk breakdown.',
+              'Complete more check-ins to unlock your healthConditions risk breakdown.',
               style: AppTextStyles.smallText, textAlign: TextAlign.center,
             ),
           )
@@ -486,7 +486,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                       fontWeight: FontWeight.w800,
                       color: AppColors.textMedium, letterSpacing: 0.6)),
               const SizedBox(height: 8),
-              _diseaseCardGrid(cat.value),
+              _healthConditionCardGrid(cat.value),
               const SizedBox(height: 16),
             ],
           ],
@@ -494,14 +494,14 @@ class _RiskScoreState extends State<RiskScoreScreen>
     );
   }
 
-  Widget _diseaseCardGrid(List<MapEntry<String, double>> entries) {
+  Widget _healthConditionCardGrid(List<MapEntry<String, double>> entries) {
     final rows = <Widget>[];
     for (int i = 0; i < entries.length; i += 2) {
       final chunk = entries.sublist(i, math.min(i + 2, entries.length));
       rows.add(IntrinsicHeight(
         child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (int j = 0; j < chunk.length; j++) ...[
-            Expanded(child: _diseaseTile(chunk[j])),
+            Expanded(child: _healthConditionTile(chunk[j])),
             if (j < chunk.length - 1) const SizedBox(width: 8),
           ],
           for (int k = chunk.length; k < 2; k++) ...[
@@ -515,14 +515,14 @@ class _RiskScoreState extends State<RiskScoreScreen>
     return Column(children: rows);
   }
 
-  Widget _diseaseTile(MapEntry<String, double> e) {
+  Widget _healthConditionTile(MapEntry<String, double> e) {
     final key = e.key;
     final score = e.value;
     final wellness = _wellnessDomains.contains(key);
     final severity = _severityFor(key, score);
     final color = _severityColor(key, severity);
     final pct = (score * 100).round().clamp(0, 100);
-    final label = _diseaseDisplayNames[key] ?? key;
+    final label = _healthConditionDisplayNames[key] ?? key;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       decoration: BoxDecoration(
@@ -720,7 +720,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
                   const SizedBox(width: 8),
                   Expanded(
                       child: Text(
-                          'This is your ${_userSex == 'male' ? 'MAMH' : 'PMOS'} Risk Score that shows the overall health conditions. Always consult your healthcare provider for treatment decisions.',
+                          'This is your ${_userSex == 'male' ? 'MAMH' : 'PMOS'} Risk Score that shows the overall healthConditions. Always consult your healthcare provider for treatment decisions.',
                           style: AppTextStyles.smallText)),
                 ])),
         const SizedBox(height: 20),

@@ -10,5 +10,5 @@ app_id: 4b8112af-bbbe-47f6-a53f-ff1f4a0c79f3
 # auto_update controls if Shorebird should automatically update in the background on launch.
 # If auto_update: false, you will need to use package:shorebird_code_push to trigger updates.
 # https://pub.dev/packages/shorebird_code_push
-# Uncomment the following line to disable automatic updates.
-# auto_update: false
+# Disabled so updates only install when the user taps "Update" on the in-app update card.
+auto_update: false

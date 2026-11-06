@@ -76,8 +76,16 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
   @override
   void initState() {
     super.initState();
-    _loadSex();
-    _loadPredictions();
+    // Load sex first: the prediction lists must be filtered before they are
+    // rendered, otherwise female-only conditions (PMDD etc.) can flash up in
+    // the male experience.
+    _init();
+  }
+
+  Future<void> _init() async {
+    await _loadSex();
+    if (!mounted) return;
+    await _loadPredictions();
   }
 
   Future<void> _loadSex() async {
@@ -110,7 +118,11 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
           'T2D',
           'CVD'
         ];
+        final isMale = _userSex == 'male';
         for (final k in keys) {
+          if (isMale && const {'Infertility', 'Dysmenorrhea', 'PMDD'}.contains(k)) {
+            continue;
+          }
           if (preds[k] != null) {
             menstrualPreds[k] = _extractPct(preds[k]);
           }
@@ -130,7 +142,9 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
           'ChronicStress',
           'Dysmenorrhea',
         ];
+        final isMale = _userSex == 'male';
         for (final k in keys) {
+          if (isMale && const {'PMDD', 'Dysmenorrhea'}.contains(k)) continue;
           if (scores[k] != null) {
             moodPreds[k] = _extractPct(scores[k]);
           }
@@ -296,7 +310,7 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
                       const SizedBox(height: 20),
                     ],
 
-                    // ── Disease predictions ──────────────────────────────
+                    // ── Health Condition predictions ──────────────────────────────
                     _buildSectionTitle('Updated Risk Scores'),
                     const SizedBox(height: 4),
                     const Text(
@@ -429,7 +443,7 @@ class _CheckinSummaryScreenState extends State<CheckinSummaryScreen> {
                       child: OutlinedButton.icon(
                         onPressed: () => Navigator.pushNamed(
                             context,
-                            AppRoutes.diseasePrediction),
+                            AppRoutes.healthConditionPrediction),
                         icon: const Icon(
                             Icons.bar_chart_outlined,
                             size: 18,
@@ -596,15 +610,11 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
   bool _submitting = false;
 
   bool _isMale = false;
-  bool _isMale = false;
   double _fatigue = 0;
   double _pelvicPressure = 0;
   double _skinSensitivity = 0;
   double _musclePressurePain = 0;
   double _bodyTenderness = 0;
-  double _genital = 0, _urinary = 0, _backHip = 0;
-  int _nocturia = 0;
-  double _erection = 5, _libido = 5, _drive = 5; // vitality: higher = better
   double _genital = 0, _urinary = 0, _backHip = 0;
   int _nocturia = 0;
   double _erection = 5, _libido = 5, _drive = 5; // vitality: higher = better
@@ -1093,6 +1103,9 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
   bool _submitting = false;
 
   bool _isMale = false;
+  // Evening check-in is split into one page per section group. Each page is
+  // a tab, and the form is only submitted from the last tab.
+  int _eveningPage = 0;
   // chest
   double _chestL = 0, _chestR = 0, _nipple = 0;
   String? _chestLocation, _chestQuality;
@@ -1184,39 +1197,6 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
   }
   int get _urinaryScore =>
       (_urgency + _weakStream + _incomplete + _straining).round() + _freqItem;
-  String get _urinarySeverity {
-    if (_urinaryScore <= 4) return 'Minimal';
-    if (_urinaryScore <= 12) return 'Mild';
-    if (_urinaryScore <= 19) return 'Moderate';
-    return 'Severe';
-  }
-  bool get _anyRedFlag => _rfBlood || _rfTesticular || _rfRetention || _rfPriapism;
-
-  double get _chestScore => _chestL > _chestR ? _chestL : _chestR;
-  double get _testScore =>
-      [_testL, _testR, _pelvicAche].reduce((a, b) => a > b ? a : b);
-
-  // Male GAGS: weighted (forehead×2, cheeks×2 each, nose×1, chin×1, chest/back×3) = 0–44
-  int get _gagsMale => (_acneForehead * 2 + _acneRightCheek * 2 + _acneLeftCheek * 2 +
-          _acneNose + _acneChin + _acneChestBack * 3).round();
-  String get _gagsMaleSeverity {
-    if (_gagsMale == 0) return 'None';
-    if (_gagsMale <= 18) return 'Mild';
-    if (_gagsMale <= 30) return 'Moderate';
-    if (_gagsMale <= 38) return 'Severe';
-    return 'Very severe';
-  }
-
-  int get _freqItem {
-    if (_voids <= 4) return 0;
-    if (_voids <= 6) return 1;
-    if (_voids <= 8) return 2;
-    if (_voids <= 10) return 3;
-    if (_voids <= 12) return 4;
-    return 5;
-  }
-  int get _urinaryScore =>
-      (_urgency + _weakStream + _incomplete + _straining).round() + _freqItem; // 0–25
   String get _urinarySeverity {
     if (_urinaryScore <= 4) return 'Minimal';
     if (_urinaryScore <= 12) return 'Mild';
@@ -1406,6 +1386,10 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
     return AppColors.riskHigh;
   }
 
+  /// Bridge so the `_EveningExt` extension can trigger rebuilds. Extensions
+  /// cannot call the protected `State.setState` directly.
+  void _extSetState(VoidCallback fn) => setState(fn);
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -1423,6 +1407,10 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
         reason: _Window.eveningLockReason(_status),
       );
     }
+
+    final pageTitles = _EveningExt(this)._eveningPageTitles();
+    final pageIndex = _eveningPage.clamp(0, pageTitles.length - 1);
+    final isLastPage = pageIndex == pageTitles.length - 1;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -1515,7 +1503,19 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
                   ),
                   const SizedBox(height: 28),
 
-                  if (_isMale) ...(_EveningExt(this)._maleEveningSections()) else ...[
+                  // Section-group tabs. Each tab is a page; the user can
+                  // switch freely and the form state is preserved because it
+                  // all lives in this State object.
+                  _EveningExt(this)._eveningTabBar(
+                    pageTitles,
+                    pageIndex,
+                    (i) => setState(() => _eveningPage = i),
+                  ),
+                  const SizedBox(height: 20),
+
+                  if (_isMale)
+                    ..._EveningExt(this)._maleEveningPageWidgets(pageIndex)
+                  else if (pageIndex == 0) ...[
                     // Breast soreness
                     const Text('Breast Soreness',
                         style: TextStyle(
@@ -1567,6 +1567,7 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
                     ),
                     const SizedBox(height: 24),
 
+                  ] else if (pageIndex == 1) ...[
                     // Acne
                     _sectionCard(
                       title: 'Acne Severity',
@@ -1693,6 +1694,7 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
                     ),
                     const SizedBox(height: 24),
 
+                  ] else if (pageIndex == 2) ...[
                     // Bloating
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -1854,33 +1856,69 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
                 20,
                 MediaQuery.of(context).padding.bottom +
                     16),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _submitting ? null : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  padding: const EdgeInsets.symmetric(
-                      vertical: 18),
-                  shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(16)),
-                ),
-                child: _submitting
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white))
-                    : const Text(
-                        'Complete Evening Check-In',
+            child: Row(
+              children: [
+                if (pageIndex > 0) ...[
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _submitting
+                          ? null
+                          : () => setState(
+                              () => _eveningPage = pageIndex - 1),
+                      style: OutlinedButton.styleFrom(
+                        padding:
+                            const EdgeInsets.symmetric(vertical: 18),
+                        side: const BorderSide(color: AppColors.primary),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                      child: const Text(
+                        'Back',
                         style: TextStyle(
-                            color: Colors.white,
+                            color: AppColors.primary,
                             fontSize: 16,
                             fontWeight: FontWeight.w700),
                       ),
-              ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  flex: pageIndex > 0 ? 2 : 1,
+                  child: ElevatedButton(
+                    onPressed: _submitting
+                        ? null
+                        : (isLastPage
+                            ? _submit
+                            : () => setState(
+                                () => _eveningPage = pageIndex + 1)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 18),
+                      shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(16)),
+                    ),
+                    child: _submitting
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white))
+                        : Text(
+                            isLastPage
+                                ? 'Complete Evening Check-In'
+                                : 'Next',
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700),
+                          ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -2197,260 +2235,6 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
         ),
       );
 
-  Widget _mSlider(String t, String sub, double v, ValueChanged<double> cb,
-          {double max = 10, int? div, String lo = 'No pain', String hi = 'Worst pain',
-          bool better = false}) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: _CheckinSlider(
-          title: t, subtitle: sub, value: v, min: 0, max: max, divisions: div,
-          minLabel: lo, maxLabel: hi,
-          scoreColor: _scoreColor(better ? max - v : v, max: max),
-          onChanged: (x) { setState(() => cb(x)); _scheduleAutosave(); },
-        ),
-      );
-
-  Widget _chips(List<String> opts, String? sel, void Function(String) cb) => Wrap(
-        spacing: 8, runSpacing: 8,
-        children: opts.map((o) => _toggleBtn(o, sel == o, () => setState(() => cb(o)))).toList(),
-      );
-
-  Widget _scoreBox(String label, String value, String suffix, String badge, Color c) =>
-      Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-            color: c.withOpacity(0.06), borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: c.withOpacity(0.2))),
-        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Flexible(child: Text(label, style: const TextStyle(
-              fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMedium))),
-          Row(children: [
-            Text(value, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: c)),
-            Text(' $suffix', style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(color: c.withOpacity(0.12), borderRadius: BorderRadius.circular(20)),
-              child: Text(badge, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c)),
-            ),
-          ]),
-        ]),
-      );
-
-  Widget _rf(String label, bool v, ValueChanged<bool> cb) => CheckboxListTile(
-        value: v, contentPadding: EdgeInsets.zero, activeColor: AppColors.riskHigh,
-        controlAffinity: ListTileControlAffinity.leading,
-        title: Text(label, style: const TextStyle(fontSize: 14, color: AppColors.textDark)),
-        onChanged: (x) { setState(() => cb(x ?? false)); _scheduleAutosave(); },
-      );
-
-  Widget _maleAcne(String area, double v, int weight, ValueChanged<double> cb) {
-    const labels = ['No spots', 'Blackheads only', 'Small red bumps', 'Pus-filled bumps', 'Large painful lumps'];
-    return _mSlider('$area  (×$weight)', labels[v.round()], v, cb,
-        max: 4, div: 4, lo: 'No spots', hi: 'Large lumps');
-  }
-
-  List<Widget> _maleEveningSections() => [
-        // 1. Chest / breast tenderness
-        _sectionCard(
-          titleWidget: const Text('Chest / Breast Tenderness',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary)),
-          subtitle: 'Rate the tenderness or pain for each side (0–10).',
-          children: [
-            _mSlider('Left chest', '', _chestL, (x) => _chestL = x),
-            _mSlider('Right chest', '', _chestR, (x) => _chestR = x),
-            _mSlider('Nipple sensitivity (optional)', '', _nipple, (x) => _nipple = x,
-                lo: 'None', hi: 'Severe'),
-            _scoreBox('Chest Tenderness Score', _chestScore.toStringAsFixed(1), '/ 10',
-                _chestScore == 0 ? 'None' : _chestScore <= 3.5 ? 'Mild' : _chestScore <= 7 ? 'Moderate' : 'Severe',
-                _scoreColor(_chestScore)),
-            if (_chestL > 0 || _chestR > 0) ...[
-              const SizedBox(height: 14),
-              Text('Location', style: AppTextStyles.cardSubtitle.copyWith(
-                  color: AppColors.primary, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              _chips(['Unilateral', 'Bilateral'], _chestLocation, (o) => _chestLocation = o),
-              const SizedBox(height: 14),
-              Text('Quality', style: AppTextStyles.cardSubtitle.copyWith(
-                  color: AppColors.primary, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              _chips(['Sharp', 'Dull', 'Pressure'], _chestQuality, (o) => _chestQuality = o),
-            ],
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // 2. Testicular & pelvic discomfort
-        _sectionCard(
-          title: 'Testicular & Pelvic Discomfort',
-          subtitle: 'Score is the highest of the three (0–10).',
-          children: [
-            _mSlider('Left testicle', '', _testL, (x) => _testL = x),
-            _mSlider('Right testicle', '', _testR, (x) => _testR = x),
-            _mSlider('Pelvic / perineal / lower-abdominal ache', '', _pelvicAche, (x) => _pelvicAche = x),
-            _scoreBox('Testicular & Pelvic Score', _testScore.toStringAsFixed(1), '/ 10',
-                _testScore == 0 ? 'None' : _testScore <= 3.5 ? 'Mild' : _testScore <= 7 ? 'Moderate' : 'Severe',
-                _scoreColor(_testScore)),
-            if (_testScore > 0) ...[
-              const SizedBox(height: 14),
-              _chips(['Sharp', 'Dull', 'Pressure', 'Heaviness'], _testQuality, (o) => _testQuality = o),
-            ],
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // 3. Acne & oily skin (weighted GAGS)
-        _sectionCard(
-          title: 'Acne & Oily Skin (GAGS)',
-          subtitle: 'For each area, pick what best describes what you see.',
-          children: [
-            const _GagsRegionLabel(label: 'FACE'),
-            const SizedBox(height: 10),
-            _maleAcne('Forehead', _acneForehead, 2, (x) => _acneForehead = x),
-            _maleAcne('Right Cheek', _acneRightCheek, 2, (x) => _acneRightCheek = x),
-            _maleAcne('Left Cheek', _acneLeftCheek, 2, (x) => _acneLeftCheek = x),
-            _maleAcne('Nose', _acneNose, 1, (x) => _acneNose = x),
-            _maleAcne('Chin', _acneChin, 1, (x) => _acneChin = x),
-            const _GagsRegionLabel(label: 'CHEST & BACK'),
-            const SizedBox(height: 10),
-            _maleAcne('Chest & Upper Back', _acneChestBack, 3, (x) => _acneChestBack = x),
-            _mSlider('Oily skin (optional)', '', _oily, (x) => _oily = x, lo: 'Not oily', hi: 'Very oily'),
-            _scoreBox('Acne Score (GAGS)', '$_gagsMale', '/ 44', _gagsMaleSeverity,
-                _scoreColor(_gagsMale.toDouble(), max: 44)),
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // 4. Abdominal girth change
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: AppColors.surfaceWhite,
-              borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.cardBorder)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Abdominal Girth Change',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.textDark)),
-            const SizedBox(height: 4),
-            const Text('Change in cm from this morning\'s baseline. Leave blank if not measured.',
-                style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _bloatingCtrl,
-              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^[+-]?\d*\.?\d*'))],
-              decoration: const InputDecoration(hintText: 'e.g. +1.5', filled: true,
-                  fillColor: AppColors.surfaceWhite, border: OutlineInputBorder()),
-            ),
-          ]),
-        ),
-        const SizedBox(height: 24),
-
-        // 5. Urinary symptoms (IPSS-style)
-        _sectionCard(
-          title: 'Urinary Symptoms',
-          subtitle: 'Today\'s symptoms, each 0–5. Night-time voiding is asked in the morning check-in.',
-          children: [
-            _mSlider('Urgency', 'Sudden need to urinate that is hard to delay', _urgency, (x) => _urgency = x,
-                max: 5, div: 5, lo: 'None', hi: 'Severe'),
-            _mSlider('Weak stream', '', _weakStream, (x) => _weakStream = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
-            _mSlider('Incomplete emptying', '', _incomplete, (x) => _incomplete = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
-            _mSlider('Straining to start', '', _straining, (x) => _straining = x, max: 5, div: 5, lo: 'None', hi: 'Severe'),
-            Row(children: [
-              const Expanded(child: Text('Times you urinated today',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              IconButton(onPressed: _voids > 0 ? () => setState(() => _voids--) : null,
-                  icon: const Icon(Icons.remove_circle_outline)),
-              Text('$_voids', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-              IconButton(onPressed: _voids < 30 ? () => setState(() => _voids++) : null,
-                  icon: const Icon(Icons.add_circle_outline)),
-            ]),
-            _scoreBox('Urinary Score (frequency item $_freqItem/5)', '$_urinaryScore', '/ 25',
-                _urinarySeverity, _scoreColor(_urinaryScore.toDouble(), max: 25)),
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // 6. Sexual function, energy & mood
-        _sectionCard(
-          title: 'Sexual Function, Energy & Mood',
-          subtitle: '',
-          children: [
-            _mSlider('Libido today', '', _libido, (x) => _libido = x, lo: 'None', hi: 'High', better: true),
-            Row(children: [
-              const Expanded(child: Text('Erection Hardness Score (0–4)',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              const Text('Not attempted', style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
-              Switch(value: _ehsNotAttempted, onChanged: (v) => setState(() => _ehsNotAttempted = v)),
-            ]),
-            if (!_ehsNotAttempted)
-              _mSlider('EHS', '0 = not enlarged … 4 = completely hard and fully rigid', _ehs,
-                  (x) => _ehs = x, max: 4, div: 4, lo: '0', hi: '4', better: true),
-            _mSlider('Evening energy', '', _energy, (x) => _energy = x, lo: 'Exhausted', hi: 'Energized', better: true),
-            _mSlider('Strength & stamina', '', _strength, (x) => _strength = x, lo: 'Very weak', hi: 'Strong', better: true),
-            _mSlider('Low mood or irritability', '', _lowMood, (x) => _lowMood = x, lo: 'None', hi: 'Severe'),
-            Row(children: [
-              const Expanded(child: Text('Hot flushes / night sweats today',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              IconButton(onPressed: _flushCount > 0 ? () => setState(() => _flushCount--) : null,
-                  icon: const Icon(Icons.remove_circle_outline)),
-              Text('$_flushCount', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-              IconButton(onPressed: _flushCount < 20 ? () => setState(() => _flushCount++) : null,
-                  icon: const Icon(Icons.add_circle_outline)),
-            ]),
-            if (_flushCount > 0)
-              _mSlider('Flush intensity', '', _flushIntensity, (x) => _flushIntensity = x, lo: 'None', hi: 'Severe'),
-            Row(children: [
-              const Expanded(child: Text('Drowsy after dinner? (optional)',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              Switch(value: _drowsy, onChanged: (v) => setState(() => _drowsy = v)),
-            ]),
-          ],
-        ),
-        const SizedBox(height: 24),
-
-        // 7. Red-flag checkboxes
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: AppColors.surfaceWhite, borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _anyRedFlag ? AppColors.riskHigh : AppColors.cardBorder)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Red-Flag Symptoms',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.riskHigh)),
-            const SizedBox(height: 4),
-            const Text('Tick any that apply today.', style: AppTextStyles.cardSubtitle),
-            _rf('Blood in urine or semen', _rfBlood, (v) => _rfBlood = v),
-            _rf('Sudden severe testicular pain or swelling', _rfTesticular, (v) => _rfTesticular = v),
-            _rf('Unable to pass urine', _rfRetention, (v) => _rfRetention = v),
-            _rf('Painful erection lasting more than 4 hours', _rfPriapism, (v) => _rfPriapism = v),
-            if (_anyRedFlag) _errorBanner('Please seek medical care promptly. Don\'t wait for your next check-in.'),
-          ]),
-        ),
-      ];
-
-  Map<String, dynamic> _maleEveningBody() => {
-        'chest_left_vas': _chestL, 'chest_right_vas': _chestR,
-        'chest_tenderness_score': _chestScore, 'nipple_sensitivity_vas': _nipple,
-        if (_chestLocation != null) 'chest_pain_location': _chestLocation,
-        if (_chestQuality != null) 'chest_pain_quality': _chestQuality,
-        'testicle_left_vas': _testL, 'testicle_right_vas': _testR,
-        'pelvic_ache_vas': _pelvicAche, 'testicular_pelvic_score': _testScore,
-        if (_testQuality != null) 'testicular_pain_quality': _testQuality,
-        'gags_weighted_score': _gagsMale, 'oily_skin_vas': _oily,
-        'urinary_urgency': _urgency.round(), 'urinary_weak_stream': _weakStream.round(),
-        'urinary_incomplete_emptying': _incomplete.round(), 'urinary_straining': _straining.round(),
-        'urinary_daytime_voids': _voids, 'urinary_frequency_item': _freqItem,
-        'urinary_score': _urinaryScore,
-        'libido_vas': _libido,
-        if (!_ehsNotAttempted) 'erection_hardness_score': _ehs.round(),
-        'energy_vas': _energy, 'strength_stamina_vas': _strength,
-        'low_mood_irritability_vas': _lowMood,
-        'hot_flush_count': _flushCount, 'hot_flush_intensity_vas': _flushIntensity,
-        'post_dinner_drowsiness': _drowsy,
-        'red_flag_blood_urine_semen': _rfBlood,
-        'red_flag_testicular_pain_swelling': _rfTesticular,
-        'red_flag_urinary_retention': _rfRetention,
-        'red_flag_priapism': _rfPriapism,
-        'red_flag_any': _anyRedFlag,
-      };
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3038,6 +2822,80 @@ class _GagsRegionLabel extends StatelessWidget {
 }
 
 extension _EveningExt on _EveningCheckinState {
+  /// Tab titles for the current user. Male users never see a female-only
+  /// section (and vice versa).
+  List<String> _eveningPageTitles() => _isMale
+      ? const [
+          'Chest & Pelvic',
+          'Skin & Girth',
+          'Urinary',
+          'Vitality & Mood',
+          'Red Flags',
+        ]
+      : const ['Breast', 'Acne', 'Bloating & Bleeding'];
+
+  /// Splits the flat male section list into per-page groups. The flat list
+  /// alternates `section, SizedBox(24)` so the indices below are stable.
+  List<Widget> _maleEveningPageWidgets(int page) {
+    final s = _maleEveningSections();
+    switch (page) {
+      case 0:
+        return s.sublist(0, 3); // chest + pelvic
+      case 1:
+        return s.sublist(4, 7); // acne + girth
+      case 2:
+        return s.sublist(8, 9); // urinary
+      case 3:
+        return s.sublist(10, 11); // sexual function, energy & mood
+      default:
+        return s.sublist(12); // red flags
+    }
+  }
+
+  Widget _eveningTabBar(
+    List<String> titles,
+    int current,
+    ValueChanged<int> onTap,
+  ) =>
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (int i = 0; i < titles.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () => onTap(i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: current == i
+                          ? AppColors.primary
+                          : AppColors.surfaceWhite,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                          color: current == i
+                              ? AppColors.primary
+                              : AppColors.cardBorder),
+                    ),
+                    child: Text(
+                      titles[i],
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: current == i
+                              ? Colors.white
+                              : AppColors.textMedium),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+
   Widget _mSlider(String t, String sub, double v, ValueChanged<double> cb,
           {double max = 10, int? div, String lo = 'No pain', String hi = 'Worst pain',
           bool better = false}) =>
@@ -3047,13 +2905,16 @@ extension _EveningExt on _EveningCheckinState {
           title: t, subtitle: sub, value: v, min: 0, max: max, divisions: div,
           minLabel: lo, maxLabel: hi,
           scoreColor: _scoreColor(better ? max - v : v, max: max),
-          onChanged: (x) { setState(() => cb(x)); _scheduleAutosave(); },
+          onChanged: (x) { _extSetState(() => cb(x)); _scheduleAutosave(); },
         ),
       );
 
   Widget _chips(List<String> opts, String? sel, void Function(String) cb) => Wrap(
         spacing: 8, runSpacing: 8,
-        children: opts.map((o) => _toggleBtn(o, sel == o, () => setState(() => cb(o)))).toList(),
+        children: opts.map((o) => _toggleBtn(o, sel == o, () {
+              (this as dynamic)._extSetState(() => cb(o));
+              try { (this as dynamic)._scheduleAutosave(); } catch (_) {}
+            })).toList(),
       );
 
   Widget _scoreBox(String label, String value, String suffix, String badge, Color c) =>
@@ -3082,7 +2943,7 @@ extension _EveningExt on _EveningCheckinState {
         value: v, contentPadding: EdgeInsets.zero, activeColor: AppColors.riskHigh,
         controlAffinity: ListTileControlAffinity.leading,
         title: Text(label, style: const TextStyle(fontSize: 14, color: AppColors.textDark)),
-        onChanged: (x) { setState(() => cb(x ?? false)); _scheduleAutosave(); },
+        onChanged: (x) { _extSetState(() => cb(x ?? false)); _scheduleAutosave(); },
       );
 
   Widget _maleAcne(String area, double v, int weight, ValueChanged<double> cb) {
@@ -3198,10 +3059,10 @@ extension _EveningExt on _EveningCheckinState {
             Row(children: [
               const Expanded(child: Text('Times you urinated today',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              IconButton(onPressed: _voids > 0 ? () => setState(() => _voids--) : null,
+              IconButton(onPressed: _voids > 0 ? () => _extSetState(() => _voids--) : null,
                   icon: const Icon(Icons.remove_circle_outline)),
               Text('$_voids', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-              IconButton(onPressed: _voids < 30 ? () => setState(() => _voids++) : null,
+              IconButton(onPressed: _voids < 30 ? () => _extSetState(() => _voids++) : null,
                   icon: const Icon(Icons.add_circle_outline)),
             ]),
             _scoreBox('Urinary Score (frequency item $_freqItem/5)', '$_urinaryScore', '/ 25',
@@ -3220,7 +3081,7 @@ extension _EveningExt on _EveningCheckinState {
               const Expanded(child: Text('Erection Hardness Score (0–4)',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
               const Text('Not attempted', style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
-              Switch(value: _ehsNotAttempted, onChanged: (v) => setState(() => _ehsNotAttempted = v)),
+              Switch(value: _ehsNotAttempted, onChanged: (v) => _extSetState(() => _ehsNotAttempted = v)),
             ]),
             if (!_ehsNotAttempted)
               _mSlider('EHS', '0 = not enlarged … 4 = completely hard and fully rigid', _ehs,
@@ -3231,10 +3092,10 @@ extension _EveningExt on _EveningCheckinState {
             Row(children: [
               const Expanded(child: Text('Hot flushes / night sweats today',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              IconButton(onPressed: _flushCount > 0 ? () => setState(() => _flushCount--) : null,
+              IconButton(onPressed: _flushCount > 0 ? () => _extSetState(() => _flushCount--) : null,
                   icon: const Icon(Icons.remove_circle_outline)),
               Text('$_flushCount', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-              IconButton(onPressed: _flushCount < 20 ? () => setState(() => _flushCount++) : null,
+              IconButton(onPressed: _flushCount < 20 ? () => _extSetState(() => _flushCount++) : null,
                   icon: const Icon(Icons.add_circle_outline)),
             ]),
             if (_flushCount > 0)
@@ -3242,7 +3103,7 @@ extension _EveningExt on _EveningCheckinState {
             Row(children: [
               const Expanded(child: Text('Drowsy after dinner? (optional)',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textDark))),
-              Switch(value: _drowsy, onChanged: (v) => setState(() => _drowsy = v)),
+              Switch(value: _drowsy, onChanged: (v) => _extSetState(() => _drowsy = v)),
             ]),
           ],
         ),

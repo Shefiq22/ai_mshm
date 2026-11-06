@@ -2,6 +2,7 @@ class AppRoutes {
   AppRoutes._();
 
   static const String splash                  = '/';
+  static const String updateGate              = '/update-gate';
   static const String welcome                 = '/welcome';
   static const String login                   = '/login';
   static const String signup                  = '/signup';
@@ -31,8 +32,6 @@ class AppRoutes {
   static const String riskTrend               = '/risk/trend';
   static const String shapDetail              = '/risk/shap';
   static const String triageNoLabs            = '/risk/triage';
-  static const String referral                = '/referral';
-  static const String clinicalPdf             = '/referral/pdf';
   static const String profile                 = '/profile';
   static const String notifications           = '/settings/notifications';
   static const String privacy                 = '/settings/privacy';
@@ -40,7 +39,7 @@ class AppRoutes {
   static const String sensor                  = '/sensor';
   static const String chat                    = '/chat';
   static const String phcSettings             = '/settings/phc';
-  static const String diseasePrediction        = '/checkin/disease-prediction';
+  static const String healthConditionPrediction        = '/checkin/healthCondition-prediction';
   static const String clinicianPanel          = '/clinician/panel';
   static const String patientDetail           = '/clinician/patient';
   static const String clinicianPdf            = '/clinician/pdf';

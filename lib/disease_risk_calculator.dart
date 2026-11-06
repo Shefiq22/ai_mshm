@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'api_service.dart';
@@ -23,7 +24,7 @@ class DiseaseRisk {
   });
 }
 
-/// Groups the 9-disease Mood & Cognitive model output into the same 4
+/// Groups the 9-healthCondition Mood & Cognitive model output into the same 4
 /// categories shown on the web app's "/weekly-tools/results" page.
 class CategorizedMoodRisks {
   final List<DiseaseRisk> mentalHealth;
@@ -107,12 +108,37 @@ class DiseaseRiskCalculator {
     return 'Extreme';
   }
 
-  /// Fetches mood-based health conditions risk status.
+  // ── Male filtering ────────────────────────────────────────────────────────
+  // Female-only conditions must never be returned for a male account. Each
+  // fetch method checks the stored sex and drops these keys before building
+  // DiseaseRisk rows, so no downstream screen can display them by accident.
+  static const Set<String> _femaleOnlyMoodKeys = {
+    'PMDD', 'Infertility_Mood', 'Dysmenorrhea',
+  };
+  static const Set<String> _femaleOnlyMenstrualKeys = {
+    'Infertility', 'Dysmenorrhea', 'PMDD',
+    'Endometrial', 'Endometrial_Cancer',
+  };
+  static const Set<String> _femaleOnlyComprehensiveKeys = {
+    'PMOS', 'Infertility', 'Dysmenorrhea', 'Endometrial',
+  };
+
+  static Future<bool> _isMaleUser() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString('user_sex') == 'male';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Fetches mood-based healthConditions risk status.
   /// Calls POST /mood/predict/mental-health and parses results.
   static Future<List<DiseaseRisk>>
       fetchMoodPredictions() async {
     final result = await ApiService.predictMentalHealth();
     if (!ApiService.isSuccess(result)) return [];
+    final isMale = await _isMaleUser();
 
     final data =
         (result['data'] as Map<String, dynamic>?) ??
@@ -137,6 +163,7 @@ class DiseaseRiskCalculator {
 
     final rows = <DiseaseRisk>[];
     for (final entry in moodKeys.entries) {
+      if (isMale && _femaleOnlyMoodKeys.contains(entry.key)) continue;
       final raw = scores[entry.key];
       if (raw == null) continue;
       final score = _extractScore(raw);
@@ -153,20 +180,20 @@ class DiseaseRiskCalculator {
     return rows;
   }
 
-  static const Map<String, String> _moodDiseaseNames = {
+  static const Map<String, String> _moodHealthConditionNames = {
     'anxiety': 'Anxiety Disorder',
     'depression': 'Depression',
     'pmdd': 'PMDD',
     'stress': 'Chronic Stress',
     't2d': 'Type 2 Diabetes',
     'metsyn': 'Metabolic Syndrome',
-    'cvd': 'Cardiovascular Disease',
+    'cvd': 'Cardiovascular Health Condition',
     'stroke': 'Stroke Risk',
     'infertility': 'Infertility Risk',
     'dysmenorrhea': 'Dysmenorrhea',
   };
 
-  /// GET /mood/predict — the full 9-disease Mood & Cognitive model, grouped
+  /// GET /mood/predict — the full 9-healthCondition Mood & Cognitive model, grouped
   /// into the same 4 categories as the web app's "/weekly-tools/results"
   /// page (Mental Health / Metabolic Health / Cardiovascular & Neurological
   /// / Reproductive Health). Requires >=3 days of mood log data — mirrors
@@ -177,13 +204,13 @@ class DiseaseRiskCalculator {
   /// documents. It returns `predictions` as a LIST of per-group objects
   /// (group: "metabolic" / "mental-health" / "cardio-neuro" / "reproductive"),
   /// each with flat camelCase keys like `anxietyRiskScore`,
-  /// `t2dRiskScore`, `t2dSeverity`, etc. — only the health conditions belonging to
+  /// `t2dRiskScore`, `t2dSeverity`, etc. — only the healthConditions belonging to
   /// that group are non-null on each entry. We merge across every group
-  /// entry into one flat disease->score map. The old nested-Map shape is
+  /// entry into one flat healthCondition->score map. The old nested-Map shape is
   /// still supported as a fallback in case the backend changes back.
   ///
   /// DYSMENORRHEA FIX: Dysmenorrhea is NOT one of the mood model's own 9
-  /// health conditions (the model covers Anxiety, Depression, PMDD, ChronicStress,
+  /// healthConditions (the model covers Anxiety, Depression, PMDD, ChronicStress,
   /// CVD, T2D, Infertility, Stroke, MetSyn — see API doc §6.6). Because of
   /// that, `mergeGroup()` below can never find a `dysmenorrheaRiskScore`
   /// key and Dysmenorrhea was silently missing from the Reproductive
@@ -201,6 +228,7 @@ class DiseaseRiskCalculator {
         reproductive: [], daysLogged: 0,
       );
     }
+    final isMale = await _isMaleUser();
 
     final data = (result['data'] as Map<String, dynamic>?) ?? result;
     final rawPredictions = data['predictions'];
@@ -213,9 +241,9 @@ class DiseaseRiskCalculator {
           ?? (group['n_logs_used'] as num?)?.toInt();
       if (n != null && n > daysLogged) daysLogged = n;
 
-      for (final d in _moodDiseaseNames.keys) {
+      for (final d in _moodHealthConditionNames.keys) {
         final score = group['${d}RiskScore'] ?? group['${d}_risk_score'];
-        if (score == null) continue; // this group doesn't cover this disease
+        if (score == null) continue; // this group doesn't cover this healthCondition
         flat[d] = {
           'risk_score': score,
           'risk_prob': group['${d}RiskProb'] ?? group['${d}_risk_prob'],
@@ -249,8 +277,8 @@ class DiseaseRiskCalculator {
 
     // Dysmenorrhea is not part of the mood model — pull it in from
     // symptom-intensity (GET /predictions/latest/) if it wasn't already
-    // present via the legacy fallback shape above.
-    if (!flat.containsKey('dysmenorrhea')) {
+    // present via the legacy fallback shape above. Never for male accounts.
+    if (!isMale && !flat.containsKey('dysmenorrhea')) {
       try {
         final symptomResult = await ApiService.getLatestPrediction();
         if (ApiService.isSuccess(symptomResult)) {
@@ -278,7 +306,7 @@ class DiseaseRiskCalculator {
       if (raw == null) return null;
       final score = _extractScore(raw);
       return DiseaseRisk(
-        name: _moodDiseaseNames[key]!,
+        name: _moodHealthConditionNames[key]!,
         source: 'Mood',
         score: score,
         severity: _extractSeverity(raw, score),
@@ -297,21 +325,28 @@ class DiseaseRiskCalculator {
     }
 
     return CategorizedMoodRisks(
-      mentalHealth:    collect(['depression', 'stress', 'anxiety', 'pmdd']),
+      mentalHealth:    collect([
+        'depression', 'stress', 'anxiety',
+        if (!isMale) 'pmdd',
+      ]),
       metabolicHealth: collect(['t2d', 'metsyn']),
       cardioNeuro:     collect(['cvd', 'stroke']),
-      reproductive:    collect(['infertility', 'dysmenorrhea']),
+      reproductive:    collect([
+        if (!isMale) 'infertility',
+        if (!isMale) 'dysmenorrhea',
+      ]),
       daysLogged: daysLogged,
     );
   }
 
-  /// Fetches menstrual-based health conditions risk status.
+  /// Fetches menstrual-based healthConditions risk status.
   /// Calls POST /menstrual/predict and parses results.
   static Future<List<DiseaseRisk>>
       fetchMenstrualPredictions() async {
     final result =
         await ApiService.runMenstrualPrediction();
     if (!ApiService.isSuccess(result)) return [];
+    final isMale = await _isMaleUser();
 
     final data =
         (result['data'] as Map<String, dynamic>?) ??
@@ -327,12 +362,13 @@ class DiseaseRiskCalculator {
       'Endometrial': 'Endometrial Cancer Risk',
       'Endometrial_Cancer': 'Endometrial Cancer Risk',
       'T2D': 'Type 2 Diabetes',
-      'CVD': 'Cardiovascular Disease',
+      'CVD': 'Cardiovascular Health Condition',
     };
 
     final rows = <DiseaseRisk>[];
     final seen = <String>{};
     for (final entry in menstrualKeys.entries) {
+      if (isMale && _femaleOnlyMenstrualKeys.contains(entry.key)) continue;
       final raw = preds[entry.key];
       if (raw == null) continue;
       if (seen.contains(entry.value)) continue;
@@ -352,7 +388,7 @@ class DiseaseRiskCalculator {
   }
 
   /// Fetches comprehensive predictions (all data sources).
-  /// Calls GET /predictions/comprehensive/ and parses per-disease scores.
+  /// Calls GET /predictions/comprehensive/ and parses per-healthCondition scores.
   static Future<List<DiseaseRisk>>
       fetchComprehensivePredictions() async {
     final result =
@@ -362,6 +398,7 @@ class DiseaseRiskCalculator {
       debugPrint('>>> fetchComprehensivePredictions NOT success');
       return [];
     }
+    final isMale = await _isMaleUser();
 
     final data =
         (result['data'] as Map<String, dynamic>?) ?? result;
@@ -372,9 +409,9 @@ class DiseaseRiskCalculator {
         {};
     debugPrint('>>> fetchComprehensivePredictions scores keys: ${scores.keys}');
 
-    final diseaseKeys = {
+    final healthConditionKeys = {
       'PMOS': 'PMOS Risk',
-      'CVD': 'Cardiovascular Disease',
+      'CVD': 'Cardiovascular Health Condition',
       'T2D': 'Type 2 Diabetes',
       'Infertility': 'Infertility / Anovulation',
       'Dysmenorrhea': 'Dysmenorrhea',
@@ -386,7 +423,8 @@ class DiseaseRiskCalculator {
 
     final rows = <DiseaseRisk>[];
     final seen = <String>{};
-    for (final entry in diseaseKeys.entries) {
+    for (final entry in healthConditionKeys.entries) {
+      if (isMale && _femaleOnlyComprehensiveKeys.contains(entry.key)) continue;
       final raw = scores[entry.key];
       if (raw == null) continue;
       if (seen.contains(entry.value)) continue;
@@ -740,7 +778,7 @@ class RiskSummaryBanner extends StatelessWidget {
 // combined "Weekly Tools Results" screen AND every individual assessment's
 // own results view (Hirsutism, Mental Wellness, Mood Check, Focus & Memory,
 // Sleep Quality) — renders the SAME grouped table, including the
-// Cardiovascular & Neurological section (Cardiovascular Disease + Stroke
+// Cardiovascular & Neurological section (Cardiovascular Health Condition + Stroke
 // Risk), which the individual screens previously omitted entirely.
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -819,7 +857,7 @@ class CategorizedRiskTable extends StatelessWidget {
             child: Row(children: [
               Expanded(
                   flex: 3,
-                  child: Text('Disease',
+                  child: Text('Health Condition',
                       style: AppTextStyles.smallText.copyWith(
                           fontWeight: FontWeight.w800,
                           color: AppColors.textDark))),
@@ -843,12 +881,12 @@ class CategorizedRiskTable extends StatelessWidget {
             child: Divider(height: 16, color: Color(0xFFF2F4F7)),
           ),
           ...categoryRisks.asMap().entries.map(
-              (e) => _diseaseRow(e.value, e.key == categoryRisks.length - 1)),
+              (e) => _healthConditionRow(e.value, e.key == categoryRisks.length - 1)),
           const SizedBox(height: 8),
         ]),
       );
 
-  Widget _diseaseRow(DiseaseRisk risk, bool isLast) {
+  Widget _healthConditionRow(DiseaseRisk risk, bool isLast) {
     final color = DiseaseRiskCalculator.getSeverityColor(risk.severity);
     final pct = (risk.score * 100).toStringAsFixed(1);
     return Container(
