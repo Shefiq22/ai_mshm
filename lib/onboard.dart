@@ -701,6 +701,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   Future<bool> _saveStep6() async {
     if (!_rppgSaved) return true; // skip
     return _handleResult(await ApiService.saveOnboardingRppg({
+      'baseline_captured':     true,
       'RMSSD':                  _rmssd,
       'SDNN':                   _sdnn,
       'LF_HF':                  _lfHf,

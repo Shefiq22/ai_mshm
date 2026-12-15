@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:ai_mshm/app_colors.dart';
 import 'package:ai_mshm/app_textstyles.dart';
 import 'package:ai_mshm/widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 
 // ─── Screen 20: Lab Results Upload ───────────────────────────────────────────
@@ -98,26 +101,25 @@ class _LabUploadState extends State<LabUploadScreen>
       if (_homaIr != null)
         body['homa_ir'] = double.parse(_homaIr!.toStringAsFixed(3));
 
-      final result = await ApiService.uploadLabResults(body);
+      // The backend has no lab-results upload endpoint yet (guide: UI-only),
+      // so values are persisted locally on this device until sync is supported.
+      final prefs = await SharedPreferences.getInstance();
+      final payload = jsonEncode({
+        ...body,
+        'saved_at': DateTime.now().toIso8601String(),
+      });
+      await prefs.setString('lab_results', payload);
       if (!mounted) return;
 
-      if (ApiService.isSuccess(result)) {
-        setState(() {
-          _saving = false;
-          _saveSuccess = true;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Lab results saved ✓'),
-          backgroundColor: AppColors.primary,
-        ));
-        Navigator.pop(context);
-      } else {
-        setState(() {
-          _saveError = (result['message'] as String?) ??
-              'Could not save. Please try again.';
-          _saving = false;
-        });
-      }
+      setState(() {
+        _saving = false;
+        _saveSuccess = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Lab results saved on this device ✓'),
+        backgroundColor: AppColors.primary,
+      ));
+      Navigator.pop(context);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -362,47 +364,14 @@ class _UltrasoundState extends State<UltrasoundUploadScreen> {
   Map<String, dynamic>? _aiResults;
 
   Future<void> _upload() async {
+    // The backend has no ultrasound upload endpoint yet (guide: UI-only).
+    // Show an honest unavailable state instead of calling a dead endpoint.
     setState(() {
-      _status = 1;
-      _uploadError = null;
+      _status = 4;
+      _uploadError =
+          'Ultrasound upload is not available yet. Please share scans with '
+          'your care team at your clinic for now.';
     });
-    try {
-      // In production this would use a file picker plugin to get the actual
-      // file bytes and send them as multipart. For now we send metadata only
-      // via the uploadUltrasound endpoint and show the response.
-      await Future.delayed(const Duration(seconds: 1)); // simulate file pick
-      setState(() => _status = 2);
-
-      final result = await ApiService.uploadUltrasound({
-        'upload_type': 'pelvic_ultrasound',
-        'source': 'manual',
-      });
-
-      if (!mounted) return;
-
-      if (ApiService.isSuccess(result)) {
-        final data = (result['data'] as Map<String, dynamic>?) ?? {};
-        setState(() {
-          _status = 3;
-          _aiResults = data;
-        });
-      } else {
-        setState(() {
-          _status = 4;
-          _uploadError = (result['message'] as String?) ??
-              'Upload failed. Please try again.';
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _status = 4;
-          _uploadError = e.toString().contains('SocketException')
-              ? 'No internet connection.'
-              : 'Something went wrong. Please try again.';
-        });
-      }
-    }
   }
 
   @override

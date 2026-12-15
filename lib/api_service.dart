@@ -843,27 +843,6 @@ class ApiService {
     return _decode(r);
   }
 
-  /// POST /rppg-v8/predict/risk {domain}
-  static Future<Map<String, dynamic>> predictRppgV8Risk(String domain) async {
-    final r = await _authedPost('/rppg-v8/predict/risk', {'domain': domain});
-    debugPrint('>>> predictRppgV8Risk($domain): ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// POST /rppg-v8/predict/mood
-  static Future<Map<String, dynamic>> predictRppgV8Mood() async {
-    final r = await _authedPost('/rppg-v8/predict/mood', {});
-    debugPrint('>>> predictRppgV8Mood: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// POST /rppg-v8/predict/dl {target}
-  static Future<Map<String, dynamic>> predictRppgV8Dl(String target) async {
-    final r = await _authedPost('/rppg-v8/predict/dl', {'target': target});
-    debugPrint('>>> predictRppgV8Dl($target): ${r.statusCode}');
-    return _decode(r);
-  }
-
   /// Combines GET /rppg-v8/sessions + POST /rppg-v8/predict into a single
   /// response for the Passive Sensing screen.
   static Future<Map<String, dynamic>> getPassiveSensingSummary() async {
@@ -1107,7 +1086,10 @@ class ApiService {
     return _decode(r);
   }
 
-  /// POST /mood/log/complete
+  /// Logs a full mood snapshot. /mood/log/complete is not part of the API
+  /// contract (it 500s on the backend), so this fans out to the four
+  /// documented endpoints instead: /mood/log/phq4, /affect, /focus, /sleep.
+  /// Individual failures are tolerated — returns a synthetic envelope.
   static Future<Map<String, dynamic>> logCompleteMood({
     required int phq4Item1,
     required int phq4Item2,
@@ -1123,39 +1105,49 @@ class ApiService {
     String? cyclePhase,
     required String logDate,
   }) async {
-    final body = <String, dynamic>{
-      'phq4_item1': phq4Item1,
-      'phq4_item2': phq4Item2,
-      'phq4_item3': phq4Item3,
-      'phq4_item4': phq4Item4,
-      'affect_valence': affectValence,
-      'affect_arousal': affectArousal,
-      'focus_score': focusScore,
-      'memory_score': memoryScore,
-      'mental_fatigue': mentalFatigue,
-      'sleep_quality': sleepSatisfaction,
-      'hours_slept': hoursSlept,
-      'log_date': logDate,
+    Future<Map<String, dynamic>> attempt(
+        Future<Map<String, dynamic>> Function() f) async {
+      try {
+        return await f();
+      } catch (_) {
+        return {'success': false};
+      }
+    }
+
+    final results = await Future.wait([
+      attempt(() => logPHQ4(
+          item1: phq4Item1,
+          item2: phq4Item2,
+          item3: phq4Item3,
+          item4: phq4Item4,
+          logDate: logDate)),
+      attempt(() => logAffect(
+          valence: affectValence, arousal: affectArousal, logDate: logDate)),
+      attempt(() => logFocus(
+          focusScore: focusScore,
+          memoryScore: memoryScore,
+          mentalFatigue: mentalFatigue,
+          logDate: logDate)),
+      attempt(() => logSleep(
+          sleepSatisfaction: sleepSatisfaction,
+          hoursSlept: hoursSlept,
+          logDate: logDate)),
+    ]);
+
+    final ok = results.where((r) => ApiService.isSuccess(r)).length;
+    return {
+      'success': ok > 0,
+      'status': ok == results.length ? 200 : (ok > 0 ? 207 : 500),
+      'message': ok == results.length
+          ? 'Mood data logged.'
+          : '$ok/4 mood logs saved.',
+      'data': {'logs_saved': ok, 'logs_total': results.length},
     };
-    if (cyclePhase != null) body['cycle_phase'] = cyclePhase;
-    return _decode(await _authedPost('/mood/log/complete', body));
   }
 
   /// GET /mood/history?limit=30
   static Future<Map<String, dynamic>> getMoodHistory({int limit = 30}) async =>
       _decode(await _authedGet('/mood/history?limit=$limit'));
-
-  /// GET /mood/log/affect
-  static Future<Map<String, dynamic>> getMoodAffect() async =>
-      _decode(await _authedGet('/mood/log/affect'));
-
-  /// GET /mood/log/focus
-  static Future<Map<String, dynamic>> getMoodFocus() async =>
-      _decode(await _authedGet('/mood/log/focus'));
-
-  /// GET /mood/log/sleep
-  static Future<Map<String, dynamic>> getMoodSleep() async =>
-      _decode(await _authedGet('/mood/log/sleep'));
 
   /// GET /mood/summary/today/
   static Future<Map<String, dynamic>> getMoodSummaryToday() async =>
@@ -1227,24 +1219,6 @@ class ApiService {
   /// GET /predictions/<id>/features/
   static Future<Map<String, dynamic>> getPredictionFeatures(String id) async =>
       _decode(await _authedGet('/predictions/$id/features/'));
-
-  // ── LAB & ULTRASOUND UPLOAD ───────────────────────────────────────────────
-
-  /// POST /lab-results/upload/
-  static Future<Map<String, dynamic>> uploadLabResults(
-      Map<String, dynamic> body) async {
-    final r = await _authedPost('/lab-results/upload/', body);
-    debugPrint('>>> uploadLabResults: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// POST /ultrasound/upload/
-  static Future<Map<String, dynamic>> uploadUltrasound(
-      Map<String, dynamic> body) async {
-    final r = await _authedPost('/ultrasound/upload/', body);
-    debugPrint('>>> uploadUltrasound: ${r.statusCode}');
-    return _decode(r);
-  }
 
   // ── CYCLE / PERIOD stats (derived from /menstrual/history) ────────────────
 
@@ -1473,7 +1447,7 @@ class ApiService {
   static Future<Map<String, dynamic>> connectDevice({
     required String deviceType,
     String deviceName = '',
-    String syncFrequency = 'daily',
+    String syncFrequency = '15min',
   }) async {
     final body = <String, dynamic>{
       'device_type': deviceType,

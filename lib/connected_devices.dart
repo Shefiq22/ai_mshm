@@ -73,9 +73,11 @@ class _ConnectedDevicesScreenState extends State<ConnectedDevicesScreen> {
                       DropdownMenuItem(
                           value: 'apple_watch', child: Text('Apple Watch')),
                       DropdownMenuItem(
-                          value: 'android_watch', child: Text('Android Watch')),
-                      DropdownMenuItem(value: 'fitbit', child: Text('Fitbit')),
-                      DropdownMenuItem(value: 'other', child: Text('Other')),
+                          value: 'fitbit', child: Text('Fitbit')),
+                      DropdownMenuItem(value: 'garmin', child: Text('Garmin')),
+                      DropdownMenuItem(value: 'whoop', child: Text('WHOOP')),
+                      DropdownMenuItem(
+                          value: 'oura_ring', child: Text('Oura Ring')),
                     ],
                     onChanged: (v) => setModal(() => type = v ?? type),
                     decoration: const InputDecoration(labelText: 'Device type'),
