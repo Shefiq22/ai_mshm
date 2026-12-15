@@ -105,10 +105,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
                       size: 26, color: AppColors.primary),
                 ),
                 const SizedBox(height: 20),
-                const Text('Reset Your Password',
+                Text('Reset Your Password',
                     style: AppTextStyles.screenTitle),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'Enter your account email and we\'ll send a reset link.',
                   style: AppTextStyles.screenSubtitle,
                 ),
@@ -140,7 +140,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
       key: const ValueKey('form'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Email Address', style: AppTextStyles.inputLabel),
+        Text('Email Address', style: AppTextStyles.inputLabel),
         const SizedBox(height: 8),
         TextField(
           controller: _emailCtrl,
@@ -148,7 +148,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
           style: AppTextStyles.inputText,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _submit(),
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: 'you@example.com',
             prefixIcon: Icon(Icons.mail_outline,
                 color: AppColors.textHint, size: 20),
@@ -179,7 +179,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
         ],
         const SizedBox(height: 28),
         if (_loading)
-          const Column(children: [
+          Column(children: [
             Center(child: CircularProgressIndicator()),
             SizedBox(height: 12),
             Text(
@@ -222,7 +222,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Check Your Inbox', style: AppTextStyles.featureTitle),
+                    Text('Check Your Inbox', style: AppTextStyles.featureTitle),
                     const SizedBox(height: 6),
                     Text(
                       'If ${_emailCtrl.text.trim()} is registered, '

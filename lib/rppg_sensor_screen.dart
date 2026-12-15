@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'api_service.dart';
@@ -22,18 +23,28 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
   List<Map<String, dynamic>> _sessions = [];
   List<Map<String, dynamic>> _hrvHistory = [];
   int _nSessions = 0;
+  String? _userSex;
 
   @override
   void initState() {
     super.initState();
-    // Local history first so the screen has content immediately, even while
-    // the Render backend is still cold-starting.
-    _loadHrvHistory();
+    SharedPreferences.getInstance().then((prefs) {
+      final sex = prefs.getString('user_sex');
+      if (sex != null && sex.isNotEmpty && mounted) {
+        setState(() => _userSex = sex);
+      }
+    });
+    // _load() kicks off _loadHrvHistory() first, so local history still shows
+    // immediately while the Render backend is cold-starting.
     _load();
   }
 
   /// Loads HRV sessions from the local store and merges in the server-side
-  /// /rppg/sessions list when it is reachable.
+  /// /rppg/sessions and /rppg-v8/sessions lists when they are reachable.
+  ///
+  /// The legacy endpoint omits heart rate, while v8 carries it (plus signal
+  /// quality). v8 rows are listed first so they win de-duplication when the
+  /// same session exists in both stores.
   Future<void> _loadHrvHistory() async {
     final local = await HrvHistoryStore.load();
     if (mounted) {
@@ -42,34 +53,54 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
 
     List<Map<String, dynamic>> server = [];
     try {
-      final res = await ApiService.getRppgSessions();
-      if (ApiService.isSuccess(res)) {
-        final data = res['data'];
-        final raw = data is List
-            ? data
-            : (data is Map && data['sessions'] is List
-                ? data['sessions'] as List
-                : const []);
-        server = raw.whereType<Map>().map((e) {
-          final s = Map<String, dynamic>.from(e);
-          return <String, dynamic>{
-            'at': s['created_at'] ??
-                s['recorded_at'] ??
-                s['timestamp'] ??
-                s['capturedAt'] ??
-                s['captured_at'],
-            'rmssd': s['rmssd'],
-            'hr': s['heart_rate'] ?? s['heartRate'] ?? s['hr'],
-            'quality': s['session_quality'] ?? s['sessionQuality'],
-            'source': 'server',
-          };
-        }).toList();
+      Future<Map<String, dynamic>> safe(Future<Map<String, dynamic>> f) async {
+        try {
+          return await f;
+        } catch (_) {
+          return const {};
+        }
       }
+
+      final res = await Future.wait([
+        safe(ApiService.getRppgSessions()),
+        safe(ApiService.getRppgV8Sessions()),
+      ]);
+      server = [
+        ..._serverHrvSessions(res[1]),
+        ..._serverHrvSessions(res[0]),
+      ];
     } catch (_) {}
 
     if (mounted) {
       setState(() => _hrvHistory = HrvHistoryStore.merge(local, server));
     }
+  }
+
+  /// Normalises a session list from either `/rppg/sessions` (snake_case) or
+  /// `/rppg-v8/sessions` (camelCase) into the shape [HrvHistoryStore] and the
+  /// history card expect.
+  List<Map<String, dynamic>> _serverHrvSessions(Map<String, dynamic> res) {
+    if (!ApiService.isSuccess(res)) return const [];
+    final data = res['data'];
+    final raw = data is List
+        ? data
+        : (data is Map && data['sessions'] is List
+            ? data['sessions'] as List
+            : const []);
+    return raw.whereType<Map>().map((e) {
+      final s = Map<String, dynamic>.from(e);
+      return <String, dynamic>{
+        'at': s['capturedAt'] ??
+            s['captured_at'] ??
+            s['created_at'] ??
+            s['recorded_at'] ??
+            s['timestamp'],
+        'rmssd': s['rmssd'],
+        'hr': s['heartRate'] ?? s['heart_rate'] ?? s['hr'],
+        'quality': s['sessionQuality'] ?? s['session_quality'],
+        'source': 'server',
+      };
+    }).toList();
   }
 
   Future<void> _load() async {
@@ -92,6 +123,14 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
         Map<String, dynamic>? latest;
         if (sessions.isNotEmpty) {
           latest = Map<String, dynamic>.from(sessions.first as Map);
+        }
+        // The predict payload can carry a richer latest-session object
+        // (feature vector). Merge it underneath the session row so fields
+        // the sessions list omits still render.
+        final latestMetrics =
+            data['latest_session_metrics'] as Map<String, dynamic>?;
+        if (latestMetrics != null) {
+          latest = {...latestMetrics, ...?latest};
         }
 
         // Parse mood from best_prediction format
@@ -248,7 +287,7 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
   Widget _captureStatusCard() => _card(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            const Row(children: [
+            Row(children: [
               Icon(Icons.access_time, size: 18, color: AppColors.primary),
               SizedBox(width: 8),
               Text('Capture Status', style: AppTextStyles.cardTitle),
@@ -306,11 +345,16 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
       );
 
   Widget _latestSessionCard() {
-    final ts = (_latestSession!['recorded_at'] as String?) ??
-        (_latestSession!['capturedAt'] as String?) ??
+    final ts = _sessionValue([
+          'recorded_at',
+          'capturedAt',
+          'captured_at',
+          'created_at',
+          'timestamp'
+        ]) ??
         '';
-    String metric(String key, {String suffix = ''}) {
-      final v = _latestSession![key];
+    String metric(List<String> keys, {String suffix = ''}) {
+      final v = _sessionValue(keys);
       if (v == null) return '—';
       if (v is num) {
         return '${v.toStringAsFixed(v.abs() < 10 ? 3 : 2)}$suffix';
@@ -329,49 +373,120 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
         ]),
         const SizedBox(height: 12),
         Wrap(spacing: 10, runSpacing: 10, children: [
-          _metricPill('ASI', metric('asi')),
-          _metricPill('AC', metric('ac')),
-          _metricPill('DC', metric('dc')),
-          _metricPill('AC/DC', metric('acDcRatio')),
-          _metricPill('Pulse Amp', metric('pulseAmplitude')),
-          _metricPill('Quality', metric('signalQuality', suffix: '%')),
+          _metricPill('ASI', metric(['asi'])),
+          _metricPill('AC', metric(['ac'])),
+          _metricPill('DC', metric(['dc'])),
+          _metricPill('AC/DC', metric(['acDcRatio', 'ac_dc_ratio'])),
+          _metricPill(
+              'Pulse Amp', metric(['pulseAmplitude', 'pulse_amplitude'])),
+          _metricPill('Quality',
+              metric(['signalQuality', 'signal_quality'], suffix: '%')),
         ]),
         const SizedBox(height: 10),
         Row(children: [
           Expanded(
-              child: Text('HR Trend: ${metric('hrTrend')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+              child: Text(
+                  'HR Trend: ${_trendDisplay([
+                        'hrTrend',
+                        'hr_trend'
+                      ], [
+                        'heartRate',
+                        'heart_rate',
+                        'hr'
+                      ])}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
           Expanded(
-              child: Text('RMSSD Trend: ${metric('rmssdTrend')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+              child: Text(
+                  'RMSSD Trend: ${_trendDisplay([
+                        'rmssdTrend',
+                        'rmssd_trend'
+                      ], [
+                        'rmssd'
+                      ])}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
         ]),
         const SizedBox(height: 8),
         Row(children: [
           Expanded(
-              child: Text('HR: ${metric('heartRate', suffix: ' bpm')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+              child: Text(
+                  'HR: ${metric([
+                        'heartRate',
+                        'heart_rate',
+                        'hr'
+                      ], suffix: ' bpm')}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
           Expanded(
-              child: Text('RMSSD: ${metric('rmssd', suffix: ' ms')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+              child: Text('RMSSD: ${metric(['rmssd'], suffix: ' ms')}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
         ]),
         const SizedBox(height: 4),
         Row(children: [
           Expanded(
-              child: Text('SpO₂: ${metric('estimatedSpO2', suffix: '%')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+              child: Text(
+                  'SpO₂: ${metric([
+                        'estimatedSpO2',
+                        'estimated_spo2',
+                        'spo2'
+                      ], suffix: '%')}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
           Expanded(
               child: Text(
-                  'Resp Rate: ${metric('respiratoryRate', suffix: ' /min')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMedium))),
+                  'Resp Rate: ${metric([
+                        'respiratoryRate',
+                        'respiratory_rate',
+                        'resp_rate'
+                      ], suffix: ' /min')}',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMedium))),
         ]),
       ]),
     );
+  }
+
+  /// Reads the first non-null value across key aliases — the V8 API returns
+  /// camelCase for some builds and snake_case for others.
+  dynamic _sessionValue(List<String> keys) {
+    final s = _latestSession;
+    if (s == null) return null;
+    for (final k in keys) {
+      final v = s[k];
+      if (v != null) return v;
+    }
+    return null;
+  }
+
+  /// Stored trend value if the backend recorded one; otherwise computes the
+  /// change vs the mean of the previous sessions so the row is never a
+  /// bare dash when history exists.
+  String _trendDisplay(List<String> trendKeys, List<String> valueKeys) {
+    final stored = _sessionValue(trendKeys);
+    if (stored != null) {
+      if (stored is num) {
+        final pct = stored.abs() <= 1 ? stored * 100 : stored;
+        final arrow = pct >= 0 ? '↑' : '↓';
+        return '$arrow ${pct.abs().toStringAsFixed(1)}%';
+      }
+      return '$stored';
+    }
+    final cur = _sessionValue(valueKeys);
+    if (cur is! num) return '—';
+    final prev = <double>[];
+    // sessions are newest-first; skip index 0 (the latest session itself).
+    for (var i = 1; i < _sessions.length && prev.length < 5; i++) {
+      final s = _sessions[i];
+      for (final k in valueKeys) {
+        final v = s[k];
+        if (v is num) {
+          prev.add(v.toDouble());
+          break;
+        }
+      }
+    }
+    if (prev.isEmpty) return '—';
+    final avg = prev.reduce((a, b) => a + b) / prev.length;
+    if (avg == 0) return '—';
+    final pct = (cur.toDouble() - avg) / avg * 100;
+    if (pct.abs() < 3) return '→ stable';
+    return '${pct > 0 ? '↑' : '↓'} ${pct.abs().toStringAsFixed(1)}%';
   }
 
   Widget _metricPill(String label, String value) => Container(
@@ -381,10 +496,9 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
             borderRadius: BorderRadius.circular(8)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label,
-              style:
-                  const TextStyle(fontSize: 10, color: AppColors.textMedium)),
+              style: TextStyle(fontSize: 10, color: AppColors.textMedium)),
           Text(value,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
                   color: AppColors.textDark)),
@@ -403,6 +517,13 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
     'Chronic_Stress_Severity': 'Chronic Stress Severity',
     'Infertility_Reproductive_Risk': 'Infertility Reproductive Risk',
   };
+
+  String _regressionLabel(String key) {
+    if (key == 'Infertility_Reproductive_Risk' && _userSex == 'male') {
+      return 'Male Subfertility';
+    }
+    return _regressionLabels[key] ?? key;
+  }
 
   double _extractScore(dynamic v) {
     if (v is num) return v.toDouble();
@@ -427,14 +548,14 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
         .toList();
     return _card(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Row(children: [
+        Row(children: [
           Icon(Icons.bar_chart, size: 18, color: AppColors.primary),
           SizedBox(width: 8),
           Text('Downstream Health Outcomes', style: AppTextStyles.cardTitle),
         ]),
         const SizedBox(height: 4),
         Text('Based on $_nSessions session${_nSessions == 1 ? '' : 's'}',
-            style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+            style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
         const SizedBox(height: 8),
         for (final entry in entries) ...[
           Padding(
@@ -446,13 +567,13 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(_regressionLabels[entry.key] ?? entry.key,
-                            style: const TextStyle(
+                        Text(_regressionLabel(entry.key),
+                            style: TextStyle(
                                 fontSize: 14, color: AppColors.textDark)),
                         Text(
                             _scoreDescription(
                                 entry.key, _extractScore(entry.value)),
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 11, color: AppColors.textMedium)),
                       ]),
                 ),
@@ -500,22 +621,21 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
 
   Widget _moodCheckCard() => _card(
         child: Column(children: [
-          const Row(children: [
+          Row(children: [
             Icon(Icons.psychology_outlined, size: 18, color: AppColors.primary),
             SizedBox(width: 8),
             Text('Mood Check', style: AppTextStyles.cardTitle),
           ]),
           const SizedBox(height: 14),
           Text(_moodLabel ?? '—',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w800,
                   color: AppColors.textDark)),
           const SizedBox(height: 4),
           if (_moodConfidence != null)
             Text('Confidence: ${(_moodConfidence! * 100).toStringAsFixed(0)}%',
-                style:
-                    const TextStyle(fontSize: 13, color: AppColors.textMedium)),
+                style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
         ]),
       );
 
@@ -602,7 +722,7 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
               child: Row(children: [
                 Expanded(
                   child: Text(_fmtSessionDate(s),
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: AppColors.textDark),
@@ -617,8 +737,8 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
                     child: Text(
                       'RMSSD ${s['rmssd'] is num ? (s['rmssd'] as num).toStringAsFixed(1) : '—'}  '
                       'HR ${s['hr'] is num ? (s['hr'] as num).round() : '—'}',
-                      style: const TextStyle(
-                          fontSize: 12, color: AppColors.textMedium),
+                      style:
+                          TextStyle(fontSize: 12, color: AppColors.textMedium),
                     ),
                   ),
                 ),
@@ -661,7 +781,7 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
                   children: [
                     Expanded(
                       child: Text(_fmtSessionDate(s),
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 12,
                               color: AppColors.textDark,
                               fontWeight: FontWeight.w600)),
@@ -671,7 +791,7 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
                         // 'heart_rate' — this was always showing '—'.
                         'HR ${s['heartRate'] ?? s['heart_rate'] ?? s['hr'] ?? '—'}  '
                         'RMSSD ${s['rmssd'] ?? '—'}',
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 12, color: AppColors.textMedium)),
                     const SizedBox(width: 8),
                     Builder(builder: (context) {
@@ -700,13 +820,13 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
           Icon(Icons.sensors_outlined,
               size: 48, color: AppColors.primary.withOpacity(0.3)),
           const SizedBox(height: 12),
-          const Text('No sessions yet',
+          Text('No sessions yet',
               style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                   color: AppColors.textDark)),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Start a camera capture to measure your heart rate, '
             'stress level, and autonomic health metrics.',
             textAlign: TextAlign.center,

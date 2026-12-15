@@ -152,7 +152,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
                   ]),
                 ),
                 const SizedBox(height: 10),
-                const Center(
+                Center(
                   child: Text(
                     'Check your spam/junk folder if you don\'t see it.',
                     style: AppTextStyles.smallText,
@@ -181,7 +181,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
                   ),
                 ),
                 const SizedBox(height: 28),
-                const Row(children: [
+                Row(children: [
                   Expanded(child: Divider()),
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: 12),
@@ -230,6 +230,18 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
                     ),
                   ),
                 const SizedBox(height: 20),
+                Center(
+                  child: GestureDetector(
+                    onTap: () => Navigator.pushReplacementNamed(
+                        context, AppRoutes.dashboard),
+                    child: Text(
+                      'Skip for now — continue to the app',
+                      style: AppTextStyles.smallText
+                          .copyWith(decoration: TextDecoration.underline),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 Center(
                   child: GestureDetector(
                     onTap: () => Navigator.pushReplacementNamed(

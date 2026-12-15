@@ -39,7 +39,7 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
     // Updater missing (debug build / non-Shorebird build): never trap the
     // user behind an update that cannot be installed.
     if (!_updater.isAvailable) {
-      _continueIntoApp();
+      await _continueIntoApp();
       return;
     }
 
@@ -59,7 +59,7 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
           break;
         case UpdateStatus.upToDate:
         case UpdateStatus.unavailable:
-          _continueIntoApp();
+          await _continueIntoApp();
           break;
       }
     } catch (error) {
@@ -86,10 +86,10 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
     }
   }
 
-  void _continueIntoApp() {
+  Future<void> _continueIntoApp() async {
     if (!mounted) return;
-    Navigator.of(context)
-        .pushReplacementNamed(AppRoutes.welcome);
+    // Don't dump a logged-in user to welcome; let splash decide the right route.
+    Navigator.of(context).pushReplacementNamed(AppRoutes.splash);
   }
 
   @override
@@ -209,8 +209,7 @@ class _UpdateGateScreenState extends State<UpdateGateScreen> {
                 child: LinearProgressIndicator(
                   value: null,
                   backgroundColor: Color(0xFFDDDDDD),
-                  valueColor:
-                      AlwaysStoppedAnimation<Color>(Color(0xFFA78BFA)),
+                  valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFA78BFA)),
                 ),
               ),
             ),

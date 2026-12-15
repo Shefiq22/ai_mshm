@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show WebSocket;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -16,17 +17,32 @@ class ApiService {
   static const _storage = FlutterSecureStorage();
   static const _kAccess = 'access_token';
   static const _kRefresh = 'refresh_token';
+  static const _kSessionStarted = 'session_started_at';
+
+  /// A signed-in session (and therefore notifications) lasts at most 3 days,
+  /// regardless of how long the refresh token itself remains valid.
+  static const Duration sessionMaxAge = Duration(days: 3);
 
   static Future<String?> getAccessToken() async => _storage.read(key: _kAccess);
   static Future<String?> getRefreshToken() async =>
       _storage.read(key: _kRefresh);
 
+  static Future<DateTime?> getSessionStartedAt() async {
+    final raw = await _storage.read(key: _kSessionStarted);
+    return raw == null ? null : DateTime.tryParse(raw);
+  }
+
   static Future<void> _saveTokens(String access, String refresh) async {
     await _storage.write(key: _kAccess, value: access);
     await _storage.write(key: _kRefresh, value: refresh);
+    // Recorded only on a fresh login — token refreshes must NOT extend the
+    // 3-day session window.
+    await _storage.write(
+        key: _kSessionStarted, value: DateTime.now().toUtc().toIso8601String());
   }
 
   static Future<void> clearTokens() async {
+    disconnectSocket();
     await _storage.deleteAll();
     await _clearAccountScopedPrefs();
   }
@@ -54,16 +70,61 @@ class ApiService {
     }
   }
 
-  static Future<bool> get isLoggedIn async => (await getAccessToken()) != null;
+  /// True only while a valid token exists AND the session is younger than
+  /// [sessionMaxAge]. After 3 days the user is treated as signed out and must
+  /// log in again (which also re-enables notifications).
+  static Future<bool> get isLoggedIn async {
+    if (await getAccessToken() == null) return false;
+    final started = await getSessionStartedAt();
+    if (started == null) {
+      // Legacy install: start the 3-day clock now instead of forcing an
+      // immediate re-login for users who were already signed in.
+      await _storage.write(
+          key: _kSessionStarted,
+          value: DateTime.now().toUtc().toIso8601String());
+      return true;
+    }
+    return DateTime.now().toUtc().difference(started) < sessionMaxAge;
+  }
+
+  /// Clears the local session once it has aged past [sessionMaxAge].
+  /// Returns true when the session is still valid.
+  static Future<bool> ensureSessionValid() async {
+    if (await isLoggedIn) return true;
+    if (await getAccessToken() != null) await clearTokens();
+    return false;
+  }
 
   static Map<String, String> get _json => {'Content-Type': 'application/json'};
 
   static Future<Map<String, String>> _authHeaders() async {
-    final token = await getAccessToken();
+    var token = await getAccessToken();
+    // Proactively refresh when the access token is expired or about to
+    // expire so callers don't eat a 401 round-trip (and a burst of parallel
+    // 401s can't race the rotating refresh token).
+    if (token != null && _jwtExpired(token)) {
+      if (await refreshToken()) token = await getAccessToken();
+    }
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
     };
+  }
+
+  /// True when the JWT's `exp` claim is missing/unparseable is treated as
+  /// NOT expired (don't churn refreshes on opaque tokens).
+  static bool _jwtExpired(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length < 2) return false;
+      final payload =
+          utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
+      final exp = (jsonDecode(payload) as Map<String, dynamic>)['exp'];
+      if (exp is! num) return false;
+      return DateTime.now().millisecondsSinceEpoch >= (exp.toInt() - 30) * 1000;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Map<String, dynamic> _decode(http.Response r) {
@@ -100,6 +161,81 @@ class ApiService {
     } catch (e) {
       debugPrint('>>> wakeUp error: $e');
     }
+  }
+
+  // ── WebSocket (guide §6) ──────────────────────────────────────────────────
+  //
+  // Single shared connection to wss://…/ws/notifications/?token=<JWT>.
+  // Both the dashboard (prediction_update) and the notification badge
+  // (new_notification / unread_count) subscribe to the same broadcast stream.
+
+  static const String _wsBase =
+      'wss://ai-mshm-backend-d47t.onrender.com/ws/notifications/';
+
+  static WebSocket? _socket;
+  static bool _socketConnecting = false;
+  static Timer? _socketReconnect;
+  static final StreamController<Map<String, dynamic>> _socketEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  static Stream<Map<String, dynamic>> get socketEvents => _socketEvents.stream;
+
+  static Future<void> connectSocket() async {
+    if (_socketConnecting) return;
+    if (_socket != null) return;
+    final token = await getAccessToken();
+    if (token == null) return;
+    _socketConnecting = true;
+    try {
+      final ws = await WebSocket.connect(
+        '$_wsBase?token=${Uri.encodeQueryComponent(token)}',
+      ).timeout(const Duration(seconds: 20));
+      _socket = ws;
+      _socketConnecting = false;
+      debugPrint('>>> WebSocket connected');
+      ws.listen(
+        (raw) {
+          try {
+            final decoded = jsonDecode(raw as String);
+            if (decoded is Map<String, dynamic>) {
+              _socketEvents.add(decoded);
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          _socket = null;
+          final code = ws.closeCode;
+          if (code == 1000) return; // normal logout — do not reconnect
+          _scheduleSocketReconnect(refresh: code == 4001);
+        },
+        onError: (Object e) {
+          debugPrint('>>> WebSocket error: $e');
+          _socket = null;
+          _scheduleSocketReconnect();
+        },
+        cancelOnError: true,
+      );
+    } catch (e) {
+      _socketConnecting = false;
+      _socket = null;
+      debugPrint('>>> WebSocket connect error: $e');
+    }
+  }
+
+  static void _scheduleSocketReconnect({bool refresh = false}) {
+    _socketReconnect?.cancel();
+    _socketReconnect = Timer(const Duration(seconds: 5), () async {
+      if (!await isLoggedIn) return;
+      if (refresh) await refreshToken();
+      await connectSocket();
+    });
+  }
+
+  static void disconnectSocket() {
+    _socketReconnect?.cancel();
+    _socketReconnect = null;
+    _socket?.close(1000);
+    _socket = null;
   }
 
   // ── retry wrapper ─────────────────────────────────────────────────────────
@@ -273,7 +409,22 @@ class ApiService {
     return decoded;
   }
 
-  static Future<bool> refreshToken() async {
+  // Deduplicates concurrent refresh attempts: the dashboard fires bursts of
+  // parallel requests, and if several 401 at once they must share ONE refresh
+  // call — SimpleJWT rotates the refresh token, so a second call with the
+  // just-rotated-out token would fail and clearTokens() would log the user
+  // out even though their session was perfectly valid.
+  static Future<bool>? _refreshInFlight;
+
+  static Future<bool> refreshToken() {
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) return inFlight;
+    final f = _doRefreshToken();
+    _refreshInFlight = f;
+    return f.whenComplete(() => _refreshInFlight = null);
+  }
+
+  static Future<bool> _doRefreshToken() async {
     final refresh = await getRefreshToken();
     if (refresh == null) return false;
     try {
@@ -287,13 +438,38 @@ class ApiService {
       if (r.statusCode == 200) {
         final decoded = jsonDecode(r.body) as Map<String, dynamic>;
         await _storage.write(key: _kAccess, value: decoded['access'] as String);
+        // ROTATE_REFRESH_TOKENS returns a new refresh token — persist it or
+        // the stored one is blacklisted and the NEXT refresh fails, forcing
+        // a logout ~one access-token lifetime later.
+        final newRefresh = decoded['refresh'];
+        if (newRefresh is String && newRefresh.isNotEmpty) {
+          await _storage.write(key: _kRefresh, value: newRefresh);
+        }
         return true;
       }
     } catch (_) {}
     return false;
   }
 
-  static Future<void> logout() async => clearTokens();
+  /// POST /auth/logout/ {refresh} — blacklists the refresh token server-side,
+  /// then clears local tokens even if the network call fails.
+  static Future<void> logout() async {
+    try {
+      final refresh = await getRefreshToken();
+      final access = await getAccessToken();
+      if (refresh != null) {
+        await http
+            .post(Uri.parse('$_base/auth/logout/'),
+                headers: {
+                  'Content-Type': 'application/json',
+                  if (access != null) 'Authorization': 'Bearer $access',
+                },
+                body: jsonEncode({'refresh': refresh}))
+            .timeout(const Duration(seconds: 15));
+      }
+    } catch (_) {}
+    await clearTokens();
+  }
 
   /// POST /auth/verify-email/
   static Future<Map<String, dynamic>> verifyEmail(String token) async {
@@ -360,6 +536,14 @@ class ApiService {
           {required String fullName}) async =>
       _decode(await _authedPatch('/auth/me/', {'full_name': fullName}));
 
+  /// PATCH /onboarding/profile/update/ — update onboarding/profile fields.
+  static Future<Map<String, dynamic>> updateOnboardingProfile(
+      Map<String, dynamic> body) async {
+    final r = await _authedPatch('/onboarding/profile/update/', body);
+    debugPrint('>>> updateOnboardingProfile: ${r.statusCode}');
+    return _decode(r);
+  }
+
   /// POST /auth/me/change-password/
   static Future<Map<String, dynamic>> changePassword({
     required String oldPassword,
@@ -417,18 +601,49 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /checkin/mfg/
-  static Future<Map<String, dynamic>> getMfg() async =>
-      _decode(await _authedGet('/checkin/mfg/'));
+  /// GET /checkin/hair-pattern/ — canonical hair-pattern endpoint.
+  /// Falls back to legacy /checkin/mfg/ for backend compatibility.
+  static Future<Map<String, dynamic>> getHairPattern() async {
+    final r = await _authedGet('/checkin/hair-pattern/');
+    final decoded = _decode(r);
+    if (isSuccess(decoded)) return decoded;
+    return _decode(await _authedGet('/checkin/mfg/'));
+  }
+
+  /// GET /checkin/mfg/  (legacy alias; prefer getHairPattern).
+  static Future<Map<String, dynamic>> getMfg() async => getHairPattern();
+
+  /// POST /checkin/hair-pattern/ — canonical hair-pattern save endpoint.
+  /// Falls back to legacy /checkin/mfg/ for backend compatibility.
+  static Future<Map<String, dynamic>> submitHairPattern(
+      Map<String, dynamic> body) async {
+    final r = await _authedPost('/checkin/hair-pattern/', body);
+    final decoded = _decode(r);
+    if (isSuccess(decoded)) return decoded;
+    final legacy = await _authedPost('/checkin/mfg/', body);
+    return _decode(legacy);
+  }
+
+  /// GET /dashboard/today-summary/ — latest rPPG session + mood log +
+  /// check-in vitals, the single source for the eight Today's Summary cards.
+  static Future<Map<String, dynamic>> getDashboardTodaySummary() async {
+    final r = await _authedGet('/dashboard/today-summary/');
+    debugPrint('>>> getDashboardTodaySummary: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// GET /checkin/history/ — past daily summaries.
+  static Future<Map<String, dynamic>> getCheckinHistory() async =>
+      _decode(await _authedGet('/checkin/history/'));
 
   /// GET /mood/log/phq4
   static Future<Map<String, dynamic>> getPhq4() async =>
       _decode(await _authedGet('/mood/log/phq4'));
 
-  /// POST /checkin/mfg/
+  /// Legacy bool wrapper (prefer submitHairPattern).
   static Future<bool> submitMfg(Map<String, dynamic> body) async {
-    final r = await _authedPost('/checkin/mfg/', body);
-    return r.statusCode == 200 || r.statusCode == 201;
+    final res = await submitHairPattern(body);
+    return isSuccess(res);
   }
 
   /// POST /checkin/session/start/
@@ -447,6 +662,11 @@ class ApiService {
   static Future<Map<String, dynamic>> saveMorningCheckinData(
           String sessionId, Map<String, dynamic> data) async =>
       _decode(await _authedPost('/checkin/morning/$sessionId/', data));
+
+  /// GET /checkin/morning/<session_id>/ — saved morning record.
+  static Future<Map<String, dynamic>> getMorningCheckinData(
+          String sessionId) async =>
+      _decode(await _authedGet('/checkin/morning/$sessionId/'));
 
   /// POST /checkin/evening/<session_id>/
   static Future<Map<String, dynamic>> saveEveningCheckinData(
@@ -500,9 +720,9 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /rppg/sessions
-  static Future<Map<String, dynamic>> getRppgSessions() async =>
-      _decode(await _authedGet('/rppg/sessions'));
+  /// GET /rppg/sessions?limit=30
+  static Future<Map<String, dynamic>> getRppgSessions({int limit = 30}) async =>
+      _decode(await _authedGet('/rppg/sessions?limit=$limit'));
 
   /// GET /rppg/predictions
   static Future<Map<String, dynamic>> getRppgPredictions() async {
@@ -541,6 +761,20 @@ class ApiService {
     return _decode(r);
   }
 
+  /// GET /rppg-v8/predictions — stored V8 predictions.
+  static Future<Map<String, dynamic>> getRppgV8Predictions() async {
+    final r = await _authedGet('/rppg-v8/predictions');
+    debugPrint('>>> getRppgV8Predictions: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// GET /rppg-v8/metadata — model/feature metadata.
+  static Future<Map<String, dynamic>> getRppgV8Metadata() async {
+    final r = await _authedGet('/rppg-v8/metadata');
+    debugPrint('>>> getRppgV8Metadata: ${r.statusCode}');
+    return _decode(r);
+  }
+
   /// POST /rppg-v8/session — raw physiological metrics from a passive
   /// sensing capture. The V8 model requires all of these fields.
   static Future<Map<String, dynamic>> logRppgV8Session({
@@ -553,12 +787,30 @@ class ApiService {
     required double skinTemperature,
     required double meanEda,
     required double meanTemp,
+    double? asi,
     String sessionType = 'checkin',
     String? sessionQuality,
+    double? signalQuality,
+    double? respiratoryRate,
+    double? hrTrend,
+    double? rmssdTrend,
+    double? ac,
+    double? dc,
+    double? acDcRatio,
+    double? pulseAmplitude,
   }) async {
     final body = <String, dynamic>{
       'rmssd': rmssd,
       'hf': hf,
+      if (signalQuality != null) 'signal_quality': signalQuality.clamp(0, 100),
+      if (respiratoryRate != null) 'respiratory_rate': respiratoryRate,
+      if (hrTrend != null) 'hr_trend': hrTrend,
+      if (rmssdTrend != null) 'rmssd_trend': rmssdTrend,
+      if (ac != null) 'ac': ac,
+      if (dc != null) 'dc': dc,
+      if (acDcRatio != null) 'ac_dc_ratio': acDcRatio,
+      if (pulseAmplitude != null) 'pulse_amplitude': pulseAmplitude,
+      if (asi != null) 'asi': asi.clamp(0.0, 2.0),
       'lf_hf_ratio': lfHfRatio,
       'heart_rate': heartRate,
       'hrv': hrv,
@@ -569,6 +821,7 @@ class ApiService {
       'session_type': sessionType,
     };
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
+    debugPrint('>>> logRppgV8Session body: $body');
     final r = await _authedPost('/rppg-v8/session', body);
     debugPrint('>>> logRppgV8Session: ${r.statusCode} ${r.body}');
     return _decode(r);
@@ -578,6 +831,36 @@ class ApiService {
   static Future<Map<String, dynamic>> predictRppgV8() async {
     final r = await _authedPost('/rppg-v8/predict', {});
     debugPrint('>>> predictRppgV8: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /rppg-v8/predict/regression {target}
+  static Future<Map<String, dynamic>> predictRppgV8Regression(
+      String target) async {
+    final r =
+        await _authedPost('/rppg-v8/predict/regression', {'target': target});
+    debugPrint('>>> predictRppgV8Regression($target): ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /rppg-v8/predict/risk {domain}
+  static Future<Map<String, dynamic>> predictRppgV8Risk(String domain) async {
+    final r = await _authedPost('/rppg-v8/predict/risk', {'domain': domain});
+    debugPrint('>>> predictRppgV8Risk($domain): ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /rppg-v8/predict/mood
+  static Future<Map<String, dynamic>> predictRppgV8Mood() async {
+    final r = await _authedPost('/rppg-v8/predict/mood', {});
+    debugPrint('>>> predictRppgV8Mood: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /rppg-v8/predict/dl {target}
+  static Future<Map<String, dynamic>> predictRppgV8Dl(String target) async {
+    final r = await _authedPost('/rppg-v8/predict/dl', {'target': target});
+    debugPrint('>>> predictRppgV8Dl($target): ${r.statusCode}');
     return _decode(r);
   }
 
@@ -603,29 +886,27 @@ class ApiService {
           sessionsData.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
       Map<String, dynamic>? regression;
+      Map<String, dynamic>? risk;
       Map<String, dynamic>? moodCheck;
+      Map<String, dynamic>? deepLearning;
+      Map<String, dynamic>? featureVector;
       Map<String, dynamic>? latestSessionMetrics;
       int nSessions = 0;
 
       if (ApiService.isSuccess(predictRes)) {
         final pData = (predictRes['data'] as Map<String, dynamic>?) ?? {};
         debugPrint('>>> predictRppgV8 data keys: ${pData.keys}');
-        // CONFIRMED against a real backend response: POST /rppg-v8/predict
-        // returns { regression, mood_check, feature_vector, nSessions } —
-        // there is NO "risk" key, despite the (apparently aspirational)
-        // API spec doc describing one. The web dashboard's "rPPG / HRV
-        // Passive Sensing" card — all 10 metrics (Mood Check, Focus &
-        // Memory, Sleep Quality, Mental Wellness, Infertility, Heart
-        // Failure, Chronic Stress, Type 2 Diabetes, Metabolic Syndrome,
-        // Cardiovascular Health Condition) — is built entirely from
-        // regression[key].ensemble, already on a 0-100 scale. Verified
-        // value-for-value against the web screenshots.
         regression = pData['regression'] as Map<String, dynamic>?;
+        risk = pData['risk'] as Map<String, dynamic>?;
         moodCheck = pData['mood_check'] as Map<String, dynamic>?;
+        deepLearning = pData['deep_learning'] as Map<String, dynamic>?;
+        featureVector = pData['feature_vector'] as Map<String, dynamic>?;
         latestSessionMetrics =
             pData['latest_session'] as Map<String, dynamic>? ??
                 pData['session'] as Map<String, dynamic>?;
-        nSessions = pData['nSessions'] as int? ?? 0;
+        nSessions = (pData['nSessions'] as num?)?.toInt() ??
+            (pData['n_sessions'] as num?)?.toInt() ??
+            0;
       } else {
         debugPrint('>>> predictRppgV8 FAILED: $predictRes');
       }
@@ -636,7 +917,10 @@ class ApiService {
         'data': {
           'sessions': sessions,
           'regression': regression,
+          'risk': risk,
           'mood_check': moodCheck,
+          'deep_learning': deepLearning,
+          'feature_vector': featureVector,
           'latest_session_metrics': latestSessionMetrics,
           'nSessions': nSessions,
         },
@@ -807,12 +1091,12 @@ class ApiService {
 
   /// POST /mood/log/sleep
   static Future<Map<String, dynamic>> logSleep({
-    required int sleepQuality,
+    required int sleepSatisfaction,
     required double hoursSlept,
     required String logDate,
   }) async {
     final body = {
-      'sleep_quality': sleepQuality,
+      'sleep_quality': sleepSatisfaction,
       'hours_slept': hoursSlept,
       'log_date': logDate,
     };
@@ -849,7 +1133,7 @@ class ApiService {
       'focus_score': focusScore,
       'memory_score': memoryScore,
       'mental_fatigue': mentalFatigue,
-      'sleep_satisfaction': sleepSatisfaction,
+      'sleep_quality': sleepSatisfaction,
       'hours_slept': hoursSlept,
       'log_date': logDate,
     };
@@ -857,9 +1141,9 @@ class ApiService {
     return _decode(await _authedPost('/mood/log/complete', body));
   }
 
-  /// GET /mood/history
-  static Future<Map<String, dynamic>> getMoodHistory() async =>
-      _decode(await _authedGet('/mood/history'));
+  /// GET /mood/history?limit=30
+  static Future<Map<String, dynamic>> getMoodHistory({int limit = 30}) async =>
+      _decode(await _authedGet('/mood/history?limit=$limit'));
 
   /// GET /mood/log/affect
   static Future<Map<String, dynamic>> getMoodAffect() async =>
@@ -927,9 +1211,11 @@ class ApiService {
   static Future<Map<String, dynamic>> getPredictionHistory() async =>
       _decode(await _authedGet('/predictions/history/'));
 
-  /// GET /predictions/comprehensive/history/
-  static Future<Map<String, dynamic>> getComprehensiveHistory() async {
-    final r = await _authedGet('/predictions/comprehensive/history/');
+  /// GET /predictions/comprehensive/history/?page=&page_size=
+  static Future<Map<String, dynamic>> getComprehensiveHistory(
+      {int page = 1, int pageSize = 100}) async {
+    final r = await _authedGet(
+        '/predictions/comprehensive/history/?page=$page&page_size=$pageSize');
     debugPrint('>>> getComprehensiveHistory: ${r.statusCode}');
     return _decode(r);
   }
@@ -1010,6 +1296,37 @@ class ApiService {
     return _decode(r);
   }
 
+  // ── SUBSCRIPTIONS ─────────────────────────────────────────────────────────
+
+  /// GET /subscriptions/status/ — current user's plan/trial state.
+  static Future<Map<String, dynamic>> getSubscriptionStatus() async =>
+      _decode(await _authedGet('/subscriptions/status/'));
+
+  /// POST /subscriptions/start-trial/ — activates the free trial.
+  static Future<Map<String, dynamic>> startTrial() async =>
+      _decode(await _authedPost('/subscriptions/start-trial/', {}));
+
+  /// POST /subscriptions/initiate/ — starts a Paystack payment for a plan.
+  /// [billingCycle] is 'monthly' or 'annual'.
+  static Future<Map<String, dynamic>> initiatePayment({
+    required String plan,
+    required String billingCycle,
+    String? callbackUrl,
+  }) async =>
+      _decode(await _authedPost('/subscriptions/initiate/', {
+        'plan': plan,
+        'billing_cycle': billingCycle,
+        if (callbackUrl != null && callbackUrl.isNotEmpty)
+          'callback_url': callbackUrl,
+      }));
+
+  /// POST /subscriptions/verify/ — confirms a Paystack payment by reference.
+  static Future<Map<String, dynamic>> verifyPayment({
+    required String reference,
+  }) async =>
+      _decode(await _authedPost(
+          '/subscriptions/verify/', {'reference': reference}));
+
   // ── NOTIFICATIONS ─────────────────────────────────────────────────────────
 
   /// GET /notifications/  or  /notifications/?unread_only=true
@@ -1033,6 +1350,62 @@ class ApiService {
   /// DELETE /notifications/<id>/
   static Future<Map<String, dynamic>> deleteNotification(String id) async =>
       _decode(await _authedDelete('/notifications/$id/'));
+
+  /// POST /notifications/push-subscribe/
+  static Future<Map<String, dynamic>> subscribePush(
+          Map<String, dynamic> subscription) async =>
+      _decode(
+          await _authedPost('/notifications/push-subscribe/', subscription));
+
+  /// DELETE /notifications/push-unsubscribe/
+  static Future<Map<String, dynamic>> unsubscribePush(
+      {Map<String, dynamic>? body}) async {
+    final r = await http
+        .delete(
+          Uri.parse('$_base/notifications/push-unsubscribe/'),
+          headers: await _authHeaders(),
+          body: body == null ? null : jsonEncode(body),
+        )
+        .timeout(_timeout);
+    debugPrint('>>> unsubscribePush: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /settings/privacy/export/
+  static Future<Map<String, dynamic>> exportData() async {
+    final r = await _authedPost('/settings/privacy/export/', {});
+    debugPrint('>>> exportData: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// DELETE /settings/privacy/delete-account/
+  static Future<Map<String, dynamic>> deleteAccount(
+      {required String password}) async {
+    final r = await http
+        .delete(
+          Uri.parse('$_base/settings/privacy/delete-account/'),
+          headers: await _authHeaders(),
+          body: jsonEncode({'password': password}),
+        )
+        .timeout(_timeout);
+    debugPrint('>>> deleteAccount: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// GET /predict/pcos/referral/
+  static Future<Map<String, dynamic>> getPcosReferral() async {
+    final r = await _authedGet('/predict/pcos/referral/');
+    debugPrint('>>> getPcosReferral: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /reports/generate/
+  static Future<Map<String, dynamic>> generateReport(
+      {String type = 'referral'}) async {
+    final r = await _authedPost('/reports/generate/', {'type': type});
+    debugPrint('>>> generateReport: ${r.statusCode}');
+    return _decode(r);
+  }
 
   // ── PHC / CENTRES ─────────────────────────────────────────────────────────
 

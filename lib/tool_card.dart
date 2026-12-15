@@ -6,7 +6,7 @@ class GlassToolCard extends StatelessWidget {
   final VoidCallback onTap;
   final EdgeInsetsGeometry padding;
   final BorderRadius borderRadius;
-  final Color borderColor;
+  final Color? borderColor;
 
   const GlassToolCard({
     super.key,
@@ -14,7 +14,7 @@ class GlassToolCard extends StatelessWidget {
     required this.onTap,
     this.padding = const EdgeInsets.all(14),
     this.borderRadius = const BorderRadius.all(Radius.circular(16)),
-    this.borderColor = AppColors.cardBorder,
+    this.borderColor,
   });
 
   @override
@@ -32,7 +32,8 @@ class GlassToolCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: Colors.transparent,
             borderRadius: borderRadius,
-            border: Border.all(color: borderColor, width: 1.2),
+            border: Border.all(
+                color: borderColor ?? AppColors.cardBorder, width: 1.2),
           ),
           child: child,
         ),
@@ -120,15 +121,15 @@ class DashboardToolCard extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+              Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
                   color: AppColors.textDark)),
               const SizedBox(height: 2),
-              Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+              Text(subtitle, style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
             ]),
           ),
           StatusPip(done: done),
           const SizedBox(width: 6),
-          const Icon(Icons.chevron_right, size: 18, color: AppColors.textMedium),
+          Icon(Icons.chevron_right, size: 18, color: AppColors.textMedium),
         ]),
         CompletionBar(completedCount: completedCount, doneLabel: doneLabel),
       ]),
@@ -147,7 +148,7 @@ class ToolGroupHeader extends StatelessWidget {
       padding: const EdgeInsets.only(top: 18, bottom: 6),
       child: Text(
         label.toUpperCase(),
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w700,
           letterSpacing: 1.0,
@@ -166,6 +167,7 @@ class ToolStatusRow extends StatelessWidget {
   final String? subtitle;
   final bool done;
   final VoidCallback onTap;
+  final String? status;
 
   const ToolStatusRow({
     super.key,
@@ -175,6 +177,7 @@ class ToolStatusRow extends StatelessWidget {
     required this.done,
     required this.onTap,
     this.subtitle,
+    this.status,
   });
 
   @override
@@ -185,7 +188,7 @@ class ToolStatusRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
           decoration: BoxDecoration(
             border: Border(
               bottom: BorderSide(color: AppColors.cardBorder.withOpacity(0.5), width: 0.5),
@@ -207,7 +210,7 @@ class ToolStatusRow extends StatelessWidget {
                 children: [
                   Text(
                     label,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textDark,
@@ -217,13 +220,44 @@ class ToolStatusRow extends StatelessWidget {
                     const SizedBox(height: 1),
                     Text(
                       subtitle!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         color: AppColors.textMedium,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
+                  ],
+                  if (status != null) ...[
+                    const SizedBox(height: 5),
+                    Row(children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: (done ? AppColors.riskLow : Colors.orange).withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          done ? 'Done' : 'Due',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: done ? AppColors.riskLow : Colors.deepOrange,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.timer_outlined, size: 13, color: AppColors.textMedium),
+                      const SizedBox(width: 3),
+                      Flexible(
+                        child: Text(
+                          status!.replaceFirst(RegExp(r'^(Done|Due)( · )?'), ''),
+                          style: TextStyle(fontSize: 11.5, color: AppColors.textMedium, fontWeight: FontWeight.w600),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ]),
                   ],
                 ],
               ),
@@ -239,7 +273,7 @@ class ToolStatusRow extends StatelessWidget {
                 ),
               ),
             const SizedBox(width: 8),
-            const Icon(Icons.chevron_right, size: 16, color: AppColors.textMedium),
+            Icon(Icons.chevron_right, size: 16, color: AppColors.textMedium),
           ]),
         ),
       ),

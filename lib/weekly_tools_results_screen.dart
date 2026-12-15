@@ -86,11 +86,11 @@ class _WeeklyToolsResultsScreenState extends State<WeeklyToolsResultsScreen> {
                                 onPressed: () => Navigator.pop(context),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 14),
-                                  side: const BorderSide(color: AppColors.cardBorder),
+                                  side: BorderSide(color: AppColors.cardBorder),
                                   shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14)),
                                 ),
-                                child: const Text('Back',
+                                child: Text('Back',
                                     style: TextStyle(color: AppColors.textDark,
                                         fontWeight: FontWeight.w700)),
                               ),
@@ -127,19 +127,21 @@ class _WeeklyToolsResultsScreenState extends State<WeeklyToolsResultsScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             const SizedBox(height: 60),
-            const Icon(Icons.insights, size: 44, color: AppColors.textMedium),
+            Icon(Icons.insights, size: 44, color: AppColors.textMedium),
             const SizedBox(height: 16),
             Text('Not enough data yet', textAlign: TextAlign.center,
                 style: AppTextStyles.cardTitle.copyWith(fontSize: 17)),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'This analysis needs at least 3 days of Mental Wellness, Mood '
               'Check, Focus & Memory or Sleep Quality logs. Keep completing '
               'your Daily and Continuous Tools and check back here.',
               textAlign: TextAlign.center,
               style: AppTextStyles.cardSubtitle,
             ),
+            
           ],
         ),
       );
 }
+

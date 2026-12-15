@@ -113,12 +113,12 @@ class _WelcomeScreenState extends State<WelcomeScreen>
         child: SafeArea(
           child: Column(
             children: [
-              const SizedBox(height: 28),
+              const SizedBox(height: 18),
 
               // Static pulsing brand header
               _PulsingBrandHeader(pulseCtrl: _pulseCtrl),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
 
               // Carousel — headline + subtitle + card all move together
               Expanded(
@@ -178,7 +178,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       'By continuing, you agree to our Terms of Service and Privacy Policy',
                       style: AppTextStyles.smallText,
                       textAlign: TextAlign.center,
@@ -186,7 +186,7 @@ class _WelcomeScreenState extends State<WelcomeScreen>
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
             ],
           ),
         ),
@@ -201,9 +201,10 @@ class _SlideView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
                     
@@ -221,14 +222,14 @@ class _SlideView extends StatelessWidget {
             style: AppTextStyles.cardSubtitle.copyWith(fontSize: 13, height: 1.5),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 70),
-          
+          const SizedBox(height: 36),
+
           // Feature card
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppColors.surfaceWhite,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: AppColors.cardBorder),
               boxShadow: [
@@ -279,8 +280,8 @@ class _PulsingBrandHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
           width: 72, height: 72,
@@ -320,10 +321,10 @@ class _PulsingBrandHeader extends StatelessWidget {
                 },
               ),
               Container(
-                width: 44, height: 44,
+                width: 56, height: 56,
                 decoration: BoxDecoration(
                   color: AppColors.primary,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(15),
                   boxShadow: [
                     BoxShadow(
                       color: AppColors.primary.withOpacity(0.35),
@@ -333,24 +334,20 @@ class _PulsingBrandHeader extends StatelessWidget {
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.asset('assets/icon/fav.png', width: 22, height: 22, fit: BoxFit.cover),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.asset('assets/icon/fav.png',
+                      width: 56, height: 56, fit: BoxFit.cover),
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(width: 10),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('AIMHER Health',
-                style: AppTextStyles.splashTitle.copyWith(fontSize: 20)),
-            Text('Multi-Signal Health Monitor',
-                style: AppTextStyles.cardSubtitle.copyWith(fontSize: 11)),
-          ],
-        ),
+        const SizedBox(height: 10),
+        Image.asset('assets/images/AIMHER_Health_one_line.png',
+            height: 40, fit: BoxFit.contain),
+        const SizedBox(height: 4),
+        Text('Multi-Signal Health Monitor',
+            style: AppTextStyles.cardSubtitle.copyWith(fontSize: 11)),
       ],
     );
   }

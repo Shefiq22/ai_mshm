@@ -3,6 +3,7 @@ import 'package:shorebird_code_push/shorebird_code_push.dart';
 
 import 'routes.dart';
 import 'api_service.dart';
+import 'reminder_service.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -24,9 +25,14 @@ class _SplashScreenState extends State<SplashScreen>
     super.initState();
 
     // Non-blocking update check (runs alongside the splash animation).
+    // Only cache a real "update exists" result; transient check failures
+    // must not force the user into the update gate loop.
     if (ShorebirdUpdater().isAvailable) {
       ShorebirdUpdater().checkForUpdate().then((status) {
-        _updateStatus = status;
+        if (status == UpdateStatus.outdated ||
+            status == UpdateStatus.restartRequired) {
+          _updateStatus = status;
+        }
       }, onError: (Object _) {});
     }
 
@@ -56,10 +62,11 @@ class _SplashScreenState extends State<SplashScreen>
     _progressController.forward();
     ApiService.wakeUp();
 
-    Future.delayed(const Duration(milliseconds: 2800), () async {
+    Future.delayed(const Duration(milliseconds: 1400), () async {
       if (!mounted) return;
 
       // Give a slow update check a short extra window before deciding.
+      // Only route to update gate when we positively know an update exists.
       var status = _updateStatus;
       if (status == null && ShorebirdUpdater().isAvailable) {
         try {
@@ -67,15 +74,58 @@ class _SplashScreenState extends State<SplashScreen>
               .checkForUpdate()
               .timeout(const Duration(seconds: 4));
         } catch (_) {
-          status = UpdateStatus.unavailable;
+          status = null;
         }
       }
       if (!mounted) return;
 
       final needsUpdate = status == UpdateStatus.outdated ||
           status == UpdateStatus.restartRequired;
-      Navigator.pushReplacementNamed(
-          context, needsUpdate ? AppRoutes.updateGate : AppRoutes.welcome);
+      if (needsUpdate) {
+        Navigator.pushReplacementNamed(context, AppRoutes.updateGate);
+        return;
+      }
+
+      // Auto-login: a session younger than 3 days skips the welcome/login
+      // flow entirely. Once it expires the tokens are cleared and reminders
+      // are cancelled, so notifications only ever arrive while signed in.
+      final valid = await ApiService.ensureSessionValid();
+      if (!valid) {
+        await ReminderService.cancelAll();
+        ReminderService.stop();
+        if (!mounted) return;
+        Navigator.pushReplacementNamed(context, AppRoutes.welcome);
+        return;
+      }
+
+      var route = AppRoutes.dashboard;
+      Map<String, dynamic>? user;
+      try {
+        final me = await ApiService.getMe().timeout(const Duration(seconds: 8));
+        if (ApiService.isSuccess(me) && me['data'] is Map) {
+          user = Map<String, dynamic>.from(me['data'] as Map);
+          route = ApiService.loginRouteFor(user);
+        }
+      } catch (_) {
+        // Transient backend failure — keep the user signed in and let the
+        // dashboard retry; only an explicit auth failure clears the session.
+      }
+      if (!mounted) return;
+      if (!await ApiService.isLoggedIn) {
+        await ReminderService.cancelAll();
+        ReminderService.stop();
+        if (!mounted) return;
+        Navigator.pushReplacementNamed(context, AppRoutes.welcome);
+        return;
+      }
+      if (!mounted) return;
+      if (route == AppRoutes.OnboardingFlow) {
+        final step = (user?['onboarding_step'] as num?)?.toInt() ?? 0;
+        Navigator.pushReplacementNamed(context, route,
+            arguments: {'onboarding_step': step});
+      } else {
+        Navigator.pushReplacementNamed(context, route);
+      }
     });
   }
 

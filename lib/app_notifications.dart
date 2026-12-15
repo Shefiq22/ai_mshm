@@ -18,7 +18,7 @@ class _InboxNotificationsScreenState
     extends State<InboxNotificationsScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 400));
+      vsync: this, duration: Duration(milliseconds: 400));
   late final Animation<double> _fade =
       CurvedAnimation(parent: _c, curve: Curves.easeOut);
 
@@ -49,28 +49,28 @@ class _InboxNotificationsScreenState
           tag: 'Risk Alert',
         );
       case NotificationType.checkinReminder:
-        return const _NotifMeta(
+        return _NotifMeta(
           icon: Icons.wb_sunny_outlined,
           color: Colors.orange,
           bg: Color(0xFFFFF3E0),
           tag: 'Check-In',
         );
       case NotificationType.weeklyTool:
-        return const _NotifMeta(
+        return _NotifMeta(
           icon: Icons.assignment_outlined,
           color: Color(0xFF1565C0),
           bg: Color(0xFFE3F2FD),
           tag: 'Weekly Tools',
         );
       case NotificationType.periodPrediction:
-        return const _NotifMeta(
+        return _NotifMeta(
           icon: Icons.calendar_today_outlined,
           color: Color(0xFF9C27B0),
           bg: Color(0xFFF3E5F5),
           tag: 'Cycle',
         );
       case NotificationType.labResult:
-        return const _NotifMeta(
+        return _NotifMeta(
           icon: Icons.biotech_outlined,
           color: AppColors.primary,
           bg: AppColors.iconBg,
@@ -78,7 +78,7 @@ class _InboxNotificationsScreenState
         );
       case NotificationType.systemMessage:
       default:
-        return const _NotifMeta(
+        return _NotifMeta(
           icon: Icons.info_outline,
           color: AppColors.textMedium,
           bg: AppColors.surfaceLight,
@@ -116,7 +116,7 @@ class _InboxNotificationsScreenState
                   child: Row(
                     children: [
                       IconButton(
-                        icon: const Icon(Icons.arrow_back,
+                        icon: Icon(Icons.arrow_back,
                             color: AppColors.textDark, size: 22),
                         onPressed: () => Navigator.pop(context),
                       ),
@@ -125,7 +125,7 @@ class _InboxNotificationsScreenState
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Notifications',
+                            Text('Notifications',
                                 style: TextStyle(
                                     fontSize: 20,
                                     fontWeight: FontWeight.w700,
@@ -162,7 +162,7 @@ class _InboxNotificationsScreenState
               ),
             ),
 
-            const Divider(height: 1, color: AppColors.divider),
+            Divider(height: 1, color: AppColors.divider),
 
             // ── Notification list ──────────────────────────────────────
             Expanded(
@@ -249,7 +249,7 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
         child: Text(label,
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 color: AppColors.textLight,
@@ -267,7 +267,7 @@ class _EmptyState extends StatelessWidget {
             Container(
               width: 72,
               height: 72,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 color: AppColors.iconBg,
                 shape: BoxShape.circle,
               ),
@@ -275,13 +275,13 @@ class _EmptyState extends StatelessWidget {
                   size: 36, color: AppColors.primary),
             ),
             const SizedBox(height: 16),
-            const Text('No notifications',
+            Text('No notifications',
                 style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
                     color: AppColors.textDark)),
             const SizedBox(height: 6),
-            const Text('You\'re all caught up!',
+            Text('You\'re all caught up!',
                 style: TextStyle(
                     fontSize: 13, color: AppColors.textMedium)),
           ],
@@ -444,7 +444,7 @@ class NotificationBadge extends StatelessWidget {
         builder: (_, __) => Stack(
           clipBehavior: Clip.none,
           children: [
-            const Icon(Icons.notifications_outlined,
+            Icon(Icons.notifications_outlined,
                 color: AppColors.textDark, size: 26),
 
             // ── Red dot badge ─────────────────────────────────────────

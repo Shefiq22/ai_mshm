@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
@@ -45,6 +46,14 @@ class ReminderService {
   );
 
   static Future<void> init() async {
+    try {
+      await _init();
+    } catch (e) {
+      debugPrint('>>> ReminderService.init error: $e');
+    }
+  }
+
+  static Future<void> _init() async {
     tz.initializeTimeZones();
 
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -61,6 +70,18 @@ class ReminderService {
     final androidImpl = _plugin.resolvePlatformSpecificImplementation
         <AndroidFlutterLocalNotificationsPlugin>();
     await androidImpl?.createNotificationChannel(_channel);
+
+    // Notifications are only for signed-in users. When signed out (or after
+    // the 3-day session expires) make sure any previously scheduled reminders
+    // are cancelled and never prompt for permission. ensureSessionValid also
+    // clears expired tokens so reminders can't outlive the session.
+    if (!await ApiService.ensureSessionValid()) {
+      _timer?.cancel();
+      _timer = null;
+      await cancelAll();
+      return;
+    }
+
     await androidImpl?.requestNotificationsPermission();
     await androidImpl?.requestExactAlarmsPermission();
     await Permission.notification.request();
@@ -96,7 +117,10 @@ class ReminderService {
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
-      matchDateTimeComponents: DateTimeComponents.time,
+      // One-shot (no matchDateTimeComponents): repeating notifications would
+      // keep firing after logout / session expiry even if the app never runs
+      // again to cancel them. The 15-minute in-app check re-schedules the
+      // next reminder while the user is signed in.
     );
 
     await _plugin.zonedSchedule(
@@ -108,7 +132,6 @@ class ReminderService {
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
-      matchDateTimeComponents: DateTimeComponents.time,
     );
   }
 
@@ -123,7 +146,10 @@ class ReminderService {
   // If all done → cancel 8 AM/8 PM (no notification fires)
   static Future<void> _checkPending() async {
     try {
-      if (!await ApiService.isLoggedIn) return;
+      if (!await ApiService.ensureSessionValid()) {
+        await cancelAll();
+        return;
+      }
 
       final missing = <String>[];
 
@@ -179,5 +205,9 @@ class ReminderService {
     _timer = null;
   }
 
-  static Future<void> cancelAll() => _plugin.cancelAll();
+  static Future<void> cancelAll() async {
+    try {
+      await _plugin.cancelAll();
+    } catch (_) {}
+  }
 }

@@ -527,7 +527,7 @@ class DiseaseRiskCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppColors.surfaceWhite,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: risk.flag
@@ -568,7 +568,7 @@ class DiseaseRiskCard extends StatelessWidget {
                           ),
                           child: Text(
                             risk.source,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 10,
                                 color:
                                     AppColors.textMedium,
@@ -733,7 +733,7 @@ class RiskSummaryBanner extends StatelessWidget {
             ]),
             const SizedBox(height: 8),
             Text('Highest risk: ${highest.name}',
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: AppColors.textMedium)),
@@ -789,7 +789,7 @@ class CategorizedRiskTable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (risks.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 8),
         child: Text(
           'Risk predictions require at least 3 days of mood log data. '
@@ -876,9 +876,9 @@ class CategorizedRiskTable extends StatelessWidget {
                           color: AppColors.textDark))),
             ]),
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Divider(height: 16, color: Color(0xFFF2F4F7)),
+            child: Divider(height: 16, color: AppColors.divider),
           ),
           ...categoryRisks.asMap().entries.map(
               (e) => _healthConditionRow(e.value, e.key == categoryRisks.length - 1)),
@@ -895,7 +895,7 @@ class CategorizedRiskTable extends StatelessWidget {
         color: risk.flag ? color.withOpacity(0.06) : null,
         border: isLast
             ? null
-            : const Border(bottom: BorderSide(color: Color(0xFFF2F4F7))),
+            : Border(bottom: BorderSide(color: AppColors.divider)),
       ),
       child: Row(children: [
         Expanded(
@@ -923,7 +923,7 @@ class CategorizedRiskTable extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('$pct%',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w800,
                         color: AppColors.textDark)),

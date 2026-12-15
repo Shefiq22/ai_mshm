@@ -145,8 +145,8 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
       appBar: AppBar(
         backgroundColor: AppColors.surfaceWhite,
         elevation: 0,
-        leading: const BackButton(color: AppColors.textDark),
-        title: const Text(
+        leading: BackButton(color: AppColors.textDark),
+        title: Text(
           'Health Centre Settings',
           style: TextStyle(
               fontSize: 17,
@@ -189,7 +189,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                 size: 48, color: AppColors.riskHigh),
             const SizedBox(height: 16),
             Text(_error!,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 16, color: AppColors.textMedium),
                 textAlign: TextAlign.center),
             const SizedBox(height: 16),
@@ -197,6 +197,9 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
               onPressed: _loadData,
               style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
+                  // Global theme no longer forces full width; keep this CTA
+                  // full width like the other primary actions.
+                  minimumSize: const Size(double.infinity, 54),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                   padding: const EdgeInsets.symmetric(
@@ -221,7 +224,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
         border: Border.all(color: AppColors.cardBorder),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Current Health Centres',
+        Text('Current Health Centres',
             style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w700,
@@ -250,7 +253,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
             color: AppColors.primary,
           ),
         if (!hasData)
-          const Text('No health centres registered.',
+          Text('No health centres registered.',
               style: TextStyle(fontSize: 14, color: AppColors.textMedium)),
       ]),
     );
@@ -285,20 +288,20 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
             Text(title,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 12,
                     color: AppColors.textLight,
                     fontWeight: FontWeight.w600)),
             const SizedBox(height: 2),
             Text(name,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                     color: AppColors.textDark)),
             if (location.isNotEmpty) ...[
               const SizedBox(height: 2),
               Text(location,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12, color: AppColors.textMedium)),
             ],
           ]),
@@ -322,7 +325,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Change Requests',
+            Text('Change Requests',
                 style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -335,14 +338,14 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                     color: AppColors.surfaceLight,
                     borderRadius: BorderRadius.circular(20)),
                 child: Text('${_changeRequests.length}',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12, color: AppColors.textMedium)),
               ),
           ],
         ),
         const SizedBox(height: 16),
         if (_changeRequests.isEmpty)
-          const Text('No change requests submitted.',
+          Text('No change requests submitted.',
               style:
                   TextStyle(fontSize: 14, color: AppColors.textMedium))
         else
@@ -388,7 +391,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
           children: [
             Expanded(
               child: Text(typeLabel,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textDark),
@@ -413,13 +416,13 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
         if (desc.isNotEmpty) ...[
           const SizedBox(height: 4),
           Text(desc,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13, color: AppColors.textMedium)),
         ],
         if (date != null) ...[
           const SizedBox(height: 4),
           Text('Submitted: ${_formatDate(date)}',
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 11, color: AppColors.textLight)),
         ],
       ]),
@@ -503,7 +506,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                     children: [
 
                       // ── Request type label ─────────────────────────
-                      const Text(
+                      Text(
                         'What would you like to change?',
                         style: TextStyle(
                             fontSize: 14,
@@ -518,7 +521,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                         isExpanded: true,          // ← KEY FIX #1
                         decoration: InputDecoration(
                           hintText: 'Select request type',
-                          hintStyle: const TextStyle(
+                          hintStyle: TextStyle(
                               fontSize: 14,
                               color: AppColors.textHint),
                           contentPadding:
@@ -527,12 +530,12 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                           border: OutlineInputBorder(
                               borderRadius:
                                   BorderRadius.circular(10),
-                              borderSide: const BorderSide(
+                              borderSide: BorderSide(
                                   color: AppColors.inputBorder)),
                           enabledBorder: OutlineInputBorder(
                               borderRadius:
                                   BorderRadius.circular(10),
-                              borderSide: const BorderSide(
+                              borderSide: BorderSide(
                                   color: AppColors.inputBorder)),
                           focusedBorder: OutlineInputBorder(
                               borderRadius:
@@ -586,7 +589,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                       // ── Optional PHC name field (change_hcc only) ──
                       if (_selectedRequestType == 'change_hcc') ...[
                         const SizedBox(height: 16),
-                        const Text(
+                        Text(
                           'New Primary Health Centre (optional)',
                           style: TextStyle(
                               fontSize: 14,
@@ -599,7 +602,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                           style: const TextStyle(fontSize: 14),
                           decoration: InputDecoration(
                             hintText: 'Enter new PHC name',
-                            hintStyle: const TextStyle(
+                            hintStyle: TextStyle(
                                 fontSize: 14,
                                 color: AppColors.textHint),
                             contentPadding:
@@ -611,7 +614,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                             enabledBorder: OutlineInputBorder(
                                 borderRadius:
                                     BorderRadius.circular(10),
-                                borderSide: const BorderSide(
+                                borderSide: BorderSide(
                                     color: AppColors.inputBorder)),
                             focusedBorder: OutlineInputBorder(
                                 borderRadius:
@@ -625,7 +628,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
 
                       // ── Description ────────────────────────────────
                       const SizedBox(height: 16),
-                      const Text(
+                      Text(
                         'Description',
                         style: TextStyle(
                             fontSize: 14,
@@ -640,7 +643,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                         decoration: InputDecoration(
                           hintText:
                               'Describe your change request...',
-                          hintStyle: const TextStyle(
+                          hintStyle: TextStyle(
                               fontSize: 14,
                               color: AppColors.textHint),
                           contentPadding: const EdgeInsets.all(14),
@@ -650,7 +653,7 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                           enabledBorder: OutlineInputBorder(
                               borderRadius:
                                   BorderRadius.circular(10),
-                              borderSide: const BorderSide(
+                              borderSide: BorderSide(
                                   color: AppColors.inputBorder)),
                           focusedBorder: OutlineInputBorder(
                               borderRadius:
@@ -673,14 +676,14 @@ class _PhcSettingsScreenState extends State<PhcSettingsScreen> {
                     child: OutlinedButton(
                       onPressed: () => Navigator.pop(dialogContext),
                       style: OutlinedButton.styleFrom(
-                        side: const BorderSide(
+                        side: BorderSide(
                             color: AppColors.cardBorder),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10)),
                         padding: const EdgeInsets.symmetric(
                             vertical: 12),
                       ),
-                      child: const Text('Cancel',
+                      child: Text('Cancel',
                           style: TextStyle(
                               color: AppColors.textDark,
                               fontWeight: FontWeight.w600)),

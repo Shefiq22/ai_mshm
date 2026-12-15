@@ -141,22 +141,22 @@ class _SignupScreenState extends State<SignupScreen>
                   const SizedBox(height: 24),
                   const BrandBadge(),
                   const SizedBox(height: 14),
-                  const Text('Create your account',
+                  Text('Create your account',
                       style: AppTextStyles.screenTitle),
                   const SizedBox(height: 6),
-                  const Text('Start your personalised health journey',
+                  Text('Start your personalised health journey',
                       style: AppTextStyles.screenSubtitle),
                   const SizedBox(height: 28),
 
                   const SizedBox(height: 24),
 
-                  const Text('Full Name', style: AppTextStyles.inputLabel),
+                  Text('Full Name', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _nameCtrl,
                     textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       hintText: 'Your full name',
                       prefixIcon: Icon(Icons.person_outline,
                           color: AppColors.textHint, size: 20),
@@ -164,14 +164,14 @@ class _SignupScreenState extends State<SignupScreen>
                   ),
                   const SizedBox(height: 18),
 
-                  const Text('Email', style: AppTextStyles.inputLabel),
+                  Text('Email', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       hintText: 'you@example.com',
                       prefixIcon: Icon(Icons.mail_outline,
                           color: AppColors.textHint, size: 20),
@@ -179,7 +179,7 @@ class _SignupScreenState extends State<SignupScreen>
                   ),
                   const SizedBox(height: 18),
 
-                  const Text('Password', style: AppTextStyles.inputLabel),
+                  Text('Password', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _pwCtrl,
@@ -188,7 +188,7 @@ class _SignupScreenState extends State<SignupScreen>
                     style: AppTextStyles.inputText,
                     decoration: InputDecoration(
                       hintText: 'Min 8 characters',
-                      prefixIcon: const Icon(Icons.lock_outline,
+                      prefixIcon: Icon(Icons.lock_outline,
                           color: AppColors.textHint, size: 20),
                       suffixIcon: GestureDetector(
                         onTap: () =>
@@ -204,7 +204,7 @@ class _SignupScreenState extends State<SignupScreen>
                   ),
                   const SizedBox(height: 18),
 
-                  const Text('Confirm Password', style: AppTextStyles.inputLabel),
+                  Text('Confirm Password', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _confirmCtrl,
@@ -214,7 +214,7 @@ class _SignupScreenState extends State<SignupScreen>
                     style: AppTextStyles.inputText,
                     decoration: InputDecoration(
                       hintText: 'Re-enter password',
-                      prefixIcon: const Icon(Icons.lock_outline,
+                      prefixIcon: Icon(Icons.lock_outline,
                           color: AppColors.textHint, size: 20),
                       suffixIcon: GestureDetector(
                         onTap: () => setState(
@@ -246,7 +246,7 @@ class _SignupScreenState extends State<SignupScreen>
                   const SizedBox(height: 20),
                   Center(
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Text('Already have an account? ',
+                      Text('Already have an account? ',
                           style: AppTextStyles.smallText),
                       GestureDetector(
                         onTap: () => Navigator.pushReplacementNamed(
@@ -337,7 +337,7 @@ class _ErrorBanner extends StatelessWidget {
 
 class _LoadingHint extends StatelessWidget {
   @override
-  Widget build(BuildContext context) => const Column(children: [
+  Widget build(BuildContext context) => Column(children: [
         Center(child: CircularProgressIndicator()),
         SizedBox(height: 12),
         Text(

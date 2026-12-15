@@ -199,14 +199,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           child: const Icon(Icons.lock_reset, size: 26, color: AppColors.primary),
         ),
         const SizedBox(height: 20),
-        const Text('Set New Password', style: AppTextStyles.screenTitle),
+        Text('Set New Password', style: AppTextStyles.screenTitle),
         const SizedBox(height: 8),
-        const Text(
+        Text(
           'Paste the token from your reset link, then choose a new password.',
           style: AppTextStyles.screenSubtitle,
         ),
         const SizedBox(height: 28),
-        const Text('Reset Token', style: AppTextStyles.inputLabel),
+        Text('Reset Token', style: AppTextStyles.inputLabel),
         const SizedBox(height: 8),
         Row(children: [
           Expanded(
@@ -214,7 +214,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
               controller: _tokenCtrl,
               style: AppTextStyles.inputText,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 hintText: 'Paste token from reset link…',
                 prefixIcon: Icon(Icons.key_outlined,
                     color: AppColors.textHint, size: 20),
@@ -257,7 +257,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           ]),
         ),
         const SizedBox(height: 24),
-        const Text('New Password', style: AppTextStyles.inputLabel),
+        Text('New Password', style: AppTextStyles.inputLabel),
         const SizedBox(height: 8),
         TextField(
           controller: _pwCtrl,
@@ -266,7 +266,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           style: AppTextStyles.inputText,
           decoration: InputDecoration(
             hintText: 'Min 8 characters',
-            prefixIcon: const Icon(Icons.lock_outline,
+            prefixIcon: Icon(Icons.lock_outline,
                 color: AppColors.textHint, size: 20),
             suffixIcon: GestureDetector(
               onTap: () => setState(() => _obscurePw = !_obscurePw),
@@ -280,7 +280,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           ),
         ),
         const SizedBox(height: 18),
-        const Text('Confirm New Password', style: AppTextStyles.inputLabel),
+        Text('Confirm New Password', style: AppTextStyles.inputLabel),
         const SizedBox(height: 8),
         TextField(
           controller: _confirmCtrl,
@@ -290,7 +290,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           style: AppTextStyles.inputText,
           decoration: InputDecoration(
             hintText: 'Re-enter new password',
-            prefixIcon: const Icon(Icons.lock_outline,
+            prefixIcon: Icon(Icons.lock_outline,
                 color: AppColors.textHint, size: 20),
             suffixIcon: GestureDetector(
               onTap: () => setState(() => _obscureConfirm = !_obscureConfirm),
@@ -350,7 +350,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
         ],
         const SizedBox(height: 28),
         if (_loading)
-          const Column(children: [
+          Column(children: [
             Center(child: CircularProgressIndicator()),
             SizedBox(height: 12),
             Text('Updating password… please wait.',

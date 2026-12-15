@@ -5,6 +5,7 @@ import 'app_textstyles.dart';
 import 'routes.dart';
 import 'widgets.dart';
 import 'api_service.dart';
+import 'reminder_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -82,6 +83,10 @@ class _LoginScreenState extends State<LoginScreen>
         final data  = result['data'] as Map<String, dynamic>;
         final user  = data['user']  as Map<String, dynamic>;
         final route = _routeFor(user);
+
+        // A successful login starts the notification window (and the 7-day
+        // session clock was already written by ApiService.login).
+        unawaited(ReminderService.init());
 
         if (route == AppRoutes.OnboardingFlow) {
           final step = (user['onboarding_step'] as num?)?.toInt() ?? 0;
@@ -168,47 +173,46 @@ class _LoginScreenState extends State<LoginScreen>
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Column(children: [
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 28),
+                  // Brand lockup: the app icon sits on top with the AIMHER
+                  // Health wordmark immediately underneath it.
                   Container(
-                    width: 72, height: 72,
+                    width: 88,
+                    height: 88,
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(22),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.09),
-                          blurRadius: 12,
-                          offset: const Offset(0, 2),
+                          color: AppColors.primary.withOpacity(0.28),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
                         ),
                       ],
                     ),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: Image.asset('assets/images/landing.png',
+                      borderRadius: BorderRadius.circular(22),
+                      child: Image.asset('assets/icon/fav.png',
                           fit: BoxFit.cover),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  const Text('AIMHER Health',
-                      style: TextStyle(fontSize: 24,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF1A1A1A),
-                          letterSpacing: -0.5)),
+                  const SizedBox(height: 14),
+                  Image.asset('assets/images/AIMHER_Health_one_line.png',
+                      height: 46, fit: BoxFit.contain),
                   const SizedBox(height: 24),
 
-                  const Text('Welcome Back', style: AppTextStyles.screenTitle),
+                  Text('Welcome Back', style: AppTextStyles.screenTitle),
                   const SizedBox(height: 6),
-                  const Text('Log in to continue tracking your health',
+                  Text('Log in to continue tracking your health',
                       style: AppTextStyles.screenSubtitle),
                   const SizedBox(height: 28),
 
-                  const Text('Email or Patient ID', style: AppTextStyles.inputLabel),
+                  Text('Email or Patient ID', style: AppTextStyles.inputLabel),
                   const SizedBox(height: 8),
                   TextField(
                     controller: _emailCtrl,
                     textInputAction: TextInputAction.next,
                     style: AppTextStyles.inputText,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       hintText: 'you@example.com or MDC/xxxx/xxxxxx',
                       prefixIcon: Icon(Icons.mail_outline,
                           color: AppColors.textHint, size: 20),
@@ -219,7 +223,11 @@ class _LoginScreenState extends State<LoginScreen>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Password', style: AppTextStyles.inputLabel),
+                      Flexible(
+                        child: Text('Password',
+                            style: AppTextStyles.inputLabel,
+                            overflow: TextOverflow.ellipsis),
+                      ),
                       GestureDetector(
                         onTap: () => Navigator.pushNamed(
                             context, AppRoutes.forgotPassword),
@@ -237,7 +245,7 @@ class _LoginScreenState extends State<LoginScreen>
                     style: AppTextStyles.inputText,
                     decoration: InputDecoration(
                       hintText: 'Enter your password',
-                      prefixIcon: const Icon(Icons.lock_outline,
+                      prefixIcon: Icon(Icons.lock_outline,
                           color: AppColors.textHint, size: 20),
                       suffixIcon: GestureDetector(
                         onTap: () =>
@@ -311,7 +319,7 @@ class _LoginScreenState extends State<LoginScreen>
                   const SizedBox(height: 28),
 
                   if (_loading)
-                    const Column(children: [
+                    Column(children: [
                       Center(child: CircularProgressIndicator()),
                       SizedBox(height: 12),
                       Text(
@@ -327,7 +335,7 @@ class _LoginScreenState extends State<LoginScreen>
                   const SizedBox(height: 32),
                   Center(
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Text("Don't have an account? ",
+                      Text("Don't have an account? ",
                           style: AppTextStyles.smallText),
                       GestureDetector(
                         onTap: () => Navigator.pushNamed(

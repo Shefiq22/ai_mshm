@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
@@ -309,7 +310,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(
+      return Scaffold(
         backgroundColor: AppColors.background,
         body: Center(child: CircularProgressIndicator()),
       );
@@ -444,7 +445,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                                   if ((_anovulatoryRate ?? 0) > 0) 'Anovulatory cycles detected',
                                   if ((_unusualBleedRate ?? 0) > 0) 'Unusual bleeding pattern detected',
                                 ].join(' · '),
-                          style: const TextStyle(fontSize: 12.5, color: AppColors.textMedium),
+                          style: TextStyle(fontSize: 12.5, color: AppColors.textMedium),
                         ),
                       ])),
                     ]),
@@ -462,15 +463,15 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                        Text(_monthLabel(), style: const TextStyle(fontSize: 15,
+                        Text(_monthLabel(), style: TextStyle(fontSize: 15,
                             fontWeight: FontWeight.w700, color: AppColors.textDark)),
                         Row(children: [
                           IconButton(
-                            icon: const Icon(Icons.chevron_left, size: 20, color: AppColors.textMedium),
+                            icon: Icon(Icons.chevron_left, size: 20, color: AppColors.textMedium),
                             onPressed: _prevMonth, visualDensity: VisualDensity.compact,
                           ),
                           IconButton(
-                            icon: const Icon(Icons.chevron_right, size: 20, color: AppColors.textMedium),
+                            icon: Icon(Icons.chevron_right, size: 20, color: AppColors.textMedium),
                             onPressed: _nextMonth, visualDensity: VisualDensity.compact,
                           ),
                         ]),
@@ -480,7 +481,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Row(
                         children: ['M','T','W','T','F','S','S'].map((d) => Expanded(
-                          child: Center(child: Text(d, style: const TextStyle(
+                          child: Center(child: Text(d, style: TextStyle(
                               fontSize: 11, fontWeight: FontWeight.w600,
                               color: AppColors.textMedium))),
                         )).toList(),
@@ -537,7 +538,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       tagColor: const Color(0xFFFFB347),
                     ),
                     if (_fertileStart != null) ...[
-                      const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                      Divider(height: 20, color: AppColors.divider),
                       _EventRow(
                         color: const Color(0xFF4CAF9A),
                         icon: Icons.favorite_border,
@@ -548,7 +549,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                       ),
                     ],
                     if (_ovulationDay != null) ...[
-                      const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                      Divider(height: 20, color: AppColors.divider),
                       _EventRow(
                         color: const Color(0xFF9C27B0),
                         icon: Icons.stars_outlined,
@@ -583,7 +584,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                         color: AppColors.surfaceWhite,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(color: AppColors.cardBorder)),
-                    child: const Text('No periods logged yet. Tap "Log Period" to get started.',
+                    child: Text('No periods logged yet. Tap "Log Period" to get started.',
                         style: TextStyle(fontSize: 13, color: AppColors.textMedium),
                         textAlign: TextAlign.center),
                   )
@@ -602,7 +603,7 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
         // Bottom nav
         Container(
           padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
               color: AppColors.surfaceWhite,
               border: Border(top: BorderSide(color: AppColors.cardBorder))),
           child: Row(children: [
@@ -635,6 +636,20 @@ class PeriodLogScreen extends StatefulWidget {
 
 class _PeriodLogScreenState extends State<PeriodLogScreen> {
   int _step = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _guardSex();
+  }
+
+  Future<void> _guardSex() async {
+    final sex = (await SharedPreferences.getInstance()).getString('user_sex');
+    if (sex == 'male' && mounted) {
+      Navigator.of(context).pushNamedAndRemoveUntil(
+          AppRoutes.dashboard, (route) => false);
+    }
+  }
 
   DateTime? _startDate;
   DateTime? _endDate;
@@ -867,11 +882,11 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Period Dates', style: TextStyle(fontSize: 20,
-                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            Text('Period Dates', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: AppColors.textDark)),
             const SizedBox(height: 4),
-            const Text('Select when your period started and ended.',
-                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            Text('Select when your period started and ended.',
+                style: TextStyle(fontSize: 14, color: AppColors.textLight)),
             const SizedBox(height: 28),
             _PLDateCard(
               label: 'Start Date', placeholder: 'Select start date',
@@ -897,7 +912,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   const Icon(Icons.straighten, size: 16, color: AppColors.primary),
                   const SizedBox(width: 10),
                   Text('Period length: $_lengthOfMenses days',
-                      style: const TextStyle(fontSize: 13, color: AppColors.textMedium)),
+                      style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
                 ]),
               ),
             ],
@@ -938,19 +953,19 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Bleeding & Cycle Details', style: TextStyle(fontSize: 20,
-                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            Text('Bleeding & Cycle Details', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: AppColors.textDark)),
             const SizedBox(height: 4),
-            const Text('Rate your flow and tell us about your cycle.',
-                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            Text('Rate your flow and tell us about your cycle.',
+                style: TextStyle(fontSize: 14, color: AppColors.textLight)),
             const SizedBox(height: 20),
             _buildRegularitySection(),
             const SizedBox(height: 16),
-            const Text('Bleeding Intensity', style: TextStyle(fontSize: 16,
-                fontWeight: FontWeight.w600, color: Color(0xFF101828))),
+            Text('Bleeding Intensity', style: TextStyle(fontSize: 16,
+                fontWeight: FontWeight.w600, color: AppColors.textDark)),
             const SizedBox(height: 4),
-            const Text('Set the flow for each day of your period.',
-                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            Text('Set the flow for each day of your period.',
+                style: TextStyle(fontSize: 14, color: AppColors.textLight)),
             const SizedBox(height: 12),
             ..._days.map((d) => _buildDayIntensityCard(d)),
             const SizedBox(height: 8),
@@ -975,17 +990,17 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: _cycleRegularity != null
-              ? AppColors.primary.withOpacity(0.35) : const Color(0xFFE4E7EC),
+              ? AppColors.primary.withOpacity(0.35) : AppColors.divider,
           width: _cycleRegularity != null ? 1.5 : 1,
         ),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Are your periods regular or irregular?',
+        Text('Are your periods regular or irregular?',
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
-                color: Color(0xFF101828))),
+                color: AppColors.textDark)),
         const SizedBox(height: 4),
-        const Text('Regular means your period comes around the same time each month.',
-            style: TextStyle(fontSize: 13, color: Color(0xFF667085))),
+        Text('Regular means your period comes around the same time each month.',
+            style: TextStyle(fontSize: 13, color: AppColors.textLight)),
         const SizedBox(height: 14),
         Row(children: [
           Expanded(child: _RegularityOption(label: 'Regular',
@@ -1016,12 +1031,12 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-          color: Colors.white,
+          color: AppColors.surfaceWhite,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFFE4E7EC))),
+          border: Border.all(color: AppColors.divider)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(_fmtDayHeader(d), style: const TextStyle(fontSize: 14,
-            fontWeight: FontWeight.w600, color: Color(0xFF101828))),
+        Text(_fmtDayHeader(d), style: TextStyle(fontSize: 14,
+            fontWeight: FontWeight.w600, color: AppColors.textDark)),
         const SizedBox(height: 12),
         Row(children: List.generate(4, (i) {
           final active = sel == i;
@@ -1035,7 +1050,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   color: active ? AppColors.primary.withOpacity(0.08) : Colors.white,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: active ? AppColors.primary : const Color(0xFFE4E7EC),
+                    color: active ? AppColors.primary : AppColors.divider,
                     width: active ? 1.5 : 1,
                   ),
                 ),
@@ -1045,7 +1060,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   const SizedBox(height: 4),
                   Text(_intensityLabels[i], style: TextStyle(fontSize: 11,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active ? AppColors.primary : const Color(0xFF667085))),
+                      color: active ? AppColors.primary : AppColors.textLight)),
                 ]),
               ),
             ),
@@ -1059,11 +1074,11 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppColors.surfaceWhite,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: _unusualBleeding
-              ? AppColors.riskHigh.withOpacity(0.3) : const Color(0xFFE4E7EC),
+              ? AppColors.riskHigh.withOpacity(0.3) : AppColors.divider,
           width: _unusualBleeding ? 1.5 : 1,
         ),
       ),
@@ -1078,12 +1093,12 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
             child: const Icon(Icons.warning_amber_outlined, color: AppColors.riskHigh, size: 18),
           ),
           const SizedBox(width: 12),
-          const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Any unusual bleeding?', style: TextStyle(fontSize: 14,
-                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+                fontWeight: FontWeight.w700, color: AppColors.textDark)),
             SizedBox(height: 2),
             Text('Bleeding outside your normal period window',
-                style: TextStyle(fontSize: 12, color: Color(0xFF667085))),
+                style: TextStyle(fontSize: 12, color: AppColors.textLight)),
           ])),
           Switch(
             value: _unusualBleeding,
@@ -1093,11 +1108,11 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
         ]),
         if (_unusualBleeding) ...[
           const SizedBox(height: 12),
-          const Divider(height: 1, color: Color(0xFFF2F4F7)),
+          Divider(height: 1, color: AppColors.divider),
           const SizedBox(height: 12),
-          const Text('What best describes it? (optional)',
+          Text('What best describes it? (optional)',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500,
-                  color: Color(0xFF344054))),
+                  color: AppColors.textMedium)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8, runSpacing: 8,
@@ -1109,16 +1124,16 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                   decoration: BoxDecoration(
-                    color: sel ? AppColors.riskHigh.withOpacity(0.08) : const Color(0xFFF9FAFB),
+                    color: sel ? AppColors.riskHigh.withOpacity(0.08) : AppColors.surfaceLight,
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                      color: sel ? AppColors.riskHigh : const Color(0xFFE4E7EC),
+                      color: sel ? AppColors.riskHigh : AppColors.divider,
                       width: sel ? 1.5 : 1,
                     ),
                   ),
                   child: Text(tag, style: TextStyle(fontSize: 12,
                       fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
-                      color: sel ? AppColors.riskHigh : const Color(0xFF344054))),
+                      color: sel ? AppColors.riskHigh : AppColors.textMedium)),
                 ),
               );
             }).toList(),
@@ -1138,29 +1153,29 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Review & Save', style: TextStyle(fontSize: 20,
-                fontWeight: FontWeight.w700, color: Color(0xFF101828))),
+            Text('Review & Save', style: TextStyle(fontSize: 20,
+                fontWeight: FontWeight.w700, color: AppColors.textDark)),
             const SizedBox(height: 4),
-            const Text('Check your details before saving.',
-                style: TextStyle(fontSize: 14, color: Color(0xFF667085))),
+            Text('Check your details before saving.',
+                style: TextStyle(fontSize: 14, color: AppColors.textLight)),
             const SizedBox(height: 24),
 
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: AppColors.surfaceWhite,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE4E7EC))),
+                  border: Border.all(color: AppColors.divider)),
               child: Column(children: [
                 _PLReviewRow(label: 'Period length', value: '$_lengthOfMenses days', bold: true),
-                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                Divider(height: 20, color: AppColors.divider),
                 _PLReviewRow(label: 'Start date', value: _fmtShort(_startDate!), bold: true),
-                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                Divider(height: 20, color: AppColors.divider),
                 _PLReviewRow(label: 'End date', value: _fmtShort(_endDate!), bold: true),
-                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                Divider(height: 20, color: AppColors.divider),
                 _PLReviewRow(label: 'Average flow', value: flowLabel, bold: true),
-                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                Divider(height: 20, color: AppColors.divider),
                 _PLReviewRow(
                   label: 'Cycle regularity',
                   value: _cycleRegularity ?? 'Not set',
@@ -1170,7 +1185,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                       : _cycleRegularity == 'Regular'
                           ? AppColors.riskLow : AppColors.riskHigh,
                 ),
-                const Divider(height: 20, color: Color(0xFFF2F4F7)),
+                Divider(height: 20, color: AppColors.divider),
                 _PLReviewRow(
                   label: 'Unusual bleeding',
                   value: _unusualBleeding ? 'Yes' : 'No',
@@ -1188,7 +1203,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.primary.withOpacity(0.2)),
               ),
-              child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Icon(Icons.cloud_upload_outlined, size: 16, color: AppColors.primary),
                 SizedBox(width: 10),
                 Expanded(child: Text(
@@ -1254,15 +1269,15 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: AppColors.surfaceWhite,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE4E7EC)),
+                border: Border.all(color: AppColors.divider),
               ),
               child: Column(children: [
                 _PLReviewRow(label: 'Period', value: _fmtShort(_startDate!), bold: true),
-                const Divider(height: 16, color: Color(0xFFF2F4F7)),
+                Divider(height: 16, color: AppColors.divider),
                 _PLReviewRow(label: 'Duration', value: '$_lengthOfMenses days', bold: true),
-                const Divider(height: 16, color: Color(0xFFF2F4F7)),
+                Divider(height: 16, color: AppColors.divider),
                 _PLReviewRow(
                   label: 'Unusual bleeding',
                   value: _unusualBleeding ? 'Yes' : 'No',
@@ -1277,9 +1292,9 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: AppColors.surfaceWhite,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE4E7EC)),
+                border: Border.all(color: AppColors.divider),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1287,7 +1302,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   Row(children: [
                     const Icon(Icons.monitor_heart, color: AppColors.primary, size: 20),
                     const SizedBox(width: 8),
-                    const Text('Health Conditions Risk Status',
+                    Text('Health Conditions Risk Status',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                             color: AppColors.textDark)),
                     const Spacer(),
@@ -1305,7 +1320,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                   const SizedBox(height: 14),
 
                   if (_loadingRisks)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Center(child: Column(children: [
                         CircularProgressIndicator(),
@@ -1315,7 +1330,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
                       ])),
                     )
                   else if (_diseaseRisks.isEmpty)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.symmetric(vertical: 8),
                       child: Column(children: [
                         Icon(Icons.info_outline, size: 32, color: AppColors.textLight),
@@ -1407,7 +1422,7 @@ class _PLStepper extends StatelessWidget {
             final lineIndex = i ~/ 2;
             final active = current > lineIndex;
             return Expanded(child: Container(height: 1.5,
-                color: active ? AppColors.primary : const Color(0xFFD0D5DD)));
+                color: active ? AppColors.primary : AppColors.cardBorder));
           }
           final step  = i ~/ 2;
           final done   = current > step;
@@ -1423,8 +1438,8 @@ class _PLStepCircle extends StatelessWidget {
   const _PLStepCircle({required this.step, required this.done, required this.active});
   @override
   Widget build(BuildContext context) {
-    final bg = (done || active) ? AppColors.primary : const Color(0xFFE4E7EC);
-    final fg = (done || active) ? Colors.white : const Color(0xFF98A2B3);
+    final bg = (done || active) ? AppColors.primary : AppColors.divider;
+    final fg = (done || active) ? Colors.white : AppColors.textHint;
     return Container(
       width: 30, height: 30,
       decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
@@ -1446,28 +1461,28 @@ class _PLDateCard extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            color: Colors.white,
+            color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFE4E7EC))),
+            border: Border.all(color: AppColors.divider)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: const TextStyle(fontSize: 13,
-              fontWeight: FontWeight.w500, color: Color(0xFF344054))),
+          Text(label, style: TextStyle(fontSize: 13,
+              fontWeight: FontWeight.w500, color: AppColors.textMedium)),
           const SizedBox(height: 10),
           GestureDetector(
             onTap: onTap,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
               decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: AppColors.surfaceWhite,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFFD0D5DD))),
+                  border: Border.all(color: AppColors.cardBorder)),
               child: Row(children: [
-                const Icon(Icons.calendar_today_outlined, size: 16,
-                    color: Color(0xFF667085)),
+                Icon(Icons.calendar_today_outlined, size: 16,
+                    color: AppColors.textLight),
                 const SizedBox(width: 10),
                 Text(value ?? placeholder, style: TextStyle(fontSize: 14,
                     color: value != null
-                        ? const Color(0xFF101828) : const Color(0xFF98A2B3))),
+                        ? AppColors.textDark : AppColors.textHint)),
               ]),
             ),
           ),
@@ -1487,16 +1502,16 @@ class _RegularityOption extends StatelessWidget {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
-            color: selected ? AppColors.primary.withOpacity(0.08) : const Color(0xFFF9FAFB),
+            color: selected ? AppColors.primary.withOpacity(0.08) : AppColors.surfaceLight,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: selected ? AppColors.primary : const Color(0xFFE4E7EC),
+              color: selected ? AppColors.primary : AppColors.divider,
               width: selected ? 1.5 : 1,
             ),
           ),
           child: Center(child: Text(label, style: TextStyle(fontSize: 14,
               fontWeight: FontWeight.w600,
-              color: selected ? AppColors.primary : const Color(0xFF344054)))),
+              color: selected ? AppColors.primary : AppColors.textMedium))),
         ),
       );
 }
@@ -1511,12 +1526,12 @@ class _PLReviewRow extends StatelessWidget {
   Widget build(BuildContext context) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Expanded(child: Text(label, style: const TextStyle(
-              fontSize: 13, color: Color(0xFF667085)))),
+          Expanded(child: Text(label, style: TextStyle(
+              fontSize: 13, color: AppColors.textLight))),
           const SizedBox(width: 8),
           Text(value, style: TextStyle(fontSize: 13,
               fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-              color: valueColor ?? const Color(0xFF101828))),
+              color: valueColor ?? AppColors.textDark)),
         ],
       );
 }
@@ -1530,20 +1545,20 @@ class _PLTwoButtons extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).padding.bottom + 12),
-        decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(top: BorderSide(color: Color(0xFFF2F4F7)))),
+        decoration: BoxDecoration(
+            color: AppColors.surfaceWhite,
+            border: Border(top: BorderSide(color: AppColors.divider))),
         child: Row(children: [
           Expanded(
             child: OutlinedButton(
               onPressed: onLeft,
               style: OutlinedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 15),
-                side: const BorderSide(color: Color(0xFFD0D5DD)),
+                side: BorderSide(color: AppColors.cardBorder),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(leftLabel, style: const TextStyle(fontSize: 15,
-                  fontWeight: FontWeight.w600, color: Color(0xFF344054))),
+              child: Text(leftLabel, style: TextStyle(fontSize: 15,
+                  fontWeight: FontWeight.w600, color: AppColors.textMedium)),
             ),
           ),
           const SizedBox(width: 12),
@@ -1632,11 +1647,11 @@ class _StatTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: AppColors.cardBorder)),
         child: Column(children: [
-          Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800,
+          Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800,
               color: AppColors.textDark)),
           const SizedBox(height: 4),
           Text(label, textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 10.5, color: AppColors.textMedium,
+              style: TextStyle(fontSize: 10.5, color: AppColors.textMedium,
                   fontWeight: FontWeight.w600, height: 1.2)),
         ]),
       );
@@ -1659,7 +1674,7 @@ class _LegendDot extends StatelessWidget {
               border: dashed ? Border.all(color: color, width: 1.5) : null),
         ),
         const SizedBox(width: 5),
-        Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
+        Text(label, style: TextStyle(fontSize: 11, color: AppColors.textMedium)),
       ]);
 }
 
@@ -1677,7 +1692,7 @@ class _SectionCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.cardBorder)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
+          Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700,
               color: AppColors.textDark)),
           const SizedBox(height: 14),
           ...children,
@@ -1704,10 +1719,10 @@ class _EventRow extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+          Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
               color: AppColors.textDark)),
           const SizedBox(height: 2),
-          Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+          Text(subtitle, style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
         ])),
         if (tag.isNotEmpty)
           Container(
@@ -1750,9 +1765,9 @@ class _RecentPeriodCard extends StatelessWidget {
           border: Border.all(color: AppColors.cardBorder)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Expanded(child: Text(label, style: const TextStyle(fontSize: 14.5,
+          Expanded(child: Text(label, style: TextStyle(fontSize: 14.5,
               fontWeight: FontWeight.w800, color: AppColors.textDark))),
-          Text(tag, style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+          Text(tag, style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
         ]),
         const SizedBox(height: 12),
         ClipRRect(
@@ -1776,7 +1791,7 @@ class _RecentPeriodCard extends StatelessWidget {
           decoration: BoxDecoration(
               color: AppColors.surfaceLight, borderRadius: BorderRadius.circular(20)),
           child: Text('Cycle: ${entry.cycleLength ?? entry.mensesLength} days',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textMedium,
+              style: TextStyle(fontSize: 11.5, color: AppColors.textMedium,
                   fontWeight: FontWeight.w600)),
         ),
         if (entry.hasOvulationPeak) ...[

@@ -127,11 +127,11 @@ class _ConversationsListScreenState extends State<ConversationsListScreen> {
       appBar: AppBar(
         title: const Text('Messages',
             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
+        backgroundColor: AppColors.surfaceWhite,
+        surfaceTintColor: AppColors.surfaceWhite,
         elevation: 0.5,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: AppColors.textDark),
+          icon: Icon(Icons.arrow_back, color: AppColors.textDark),
           onPressed: () => Navigator.pop(context),
         ),
       ),
@@ -152,11 +152,11 @@ class _ConversationsListScreenState extends State<ConversationsListScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 100),
-          const Icon(Icons.error_outline, size: 48, color: AppColors.textLight),
+          Icon(Icons.error_outline, size: 48, color: AppColors.textLight),
           const SizedBox(height: 16),
           Center(
             child: Text(_error!,
-                style: const TextStyle(fontSize: 14, color: AppColors.textMedium)),
+                style: TextStyle(fontSize: 14, color: AppColors.textMedium)),
           ),
           const SizedBox(height: 12),
           Center(child: TextButton(onPressed: _load, child: const Text('Retry'))),
@@ -167,7 +167,7 @@ class _ConversationsListScreenState extends State<ConversationsListScreen> {
     if (_conversations.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        children: const [
+        children: [
           SizedBox(height: 100),
           Icon(Icons.chat_bubble_outline, size: 48, color: AppColors.textLight),
           SizedBox(height: 16),
@@ -184,7 +184,7 @@ class _ConversationsListScreenState extends State<ConversationsListScreen> {
       padding: const EdgeInsets.symmetric(vertical: 4),
       itemCount: _conversations.length,
       separatorBuilder: (_, __) =>
-          const Divider(height: 1, indent: 78, color: Color(0xFFF2F4F7)),
+          Divider(height: 1, indent: 78, color: AppColors.divider),
       itemBuilder: (_, i) {
         final c = _conversations[i];
         final hasUnread = c.unreadCount > 0;
@@ -230,7 +230,7 @@ class _ConversationsListScreenState extends State<ConversationsListScreen> {
                 color: hasUnread ? AppColors.textDark : AppColors.textMedium),
           ),
           trailing: Text(_timeAgo(c.lastMessageAt),
-              style: const TextStyle(fontSize: 11, color: AppColors.textLight)),
+              style: TextStyle(fontSize: 11, color: AppColors.textLight)),
           onTap: () async {
             await Navigator.push(
               context,

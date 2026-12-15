@@ -514,13 +514,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     Text(_replyingTo!.text,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12.5, color: AppColors.textMedium)),
+                        style: TextStyle(fontSize: 12.5, color: AppColors.textMedium)),
                   ],
                 ),
               ),
               GestureDetector(
                 onTap: () => setState(() => _replyingTo = null),
-                child: const Icon(Icons.close, size: 18, color: AppColors.textMedium),
+                child: Icon(Icons.close, size: 18, color: AppColors.textMedium),
               ),
             ]),
           ),
@@ -528,8 +528,8 @@ class _ChatScreenState extends State<ChatScreen> {
         // ── input bar ───────────────────────────────────────────────────
         Container(
           decoration: BoxDecoration(
-            color: Colors.white,
-            border: const Border(top: BorderSide(color: AppColors.cardBorder)),
+            color: AppColors.surfaceWhite,
+            border: Border(top: BorderSide(color: AppColors.cardBorder)),
             boxShadow: [
               BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 6, offset: const Offset(0, -2)),
             ],
@@ -545,7 +545,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 maxLines: 4,
                 decoration: InputDecoration(
                   hintText: 'Type a message...',
-                  hintStyle: const TextStyle(fontSize: 13.5, color: AppColors.textMedium),
+                  hintStyle: TextStyle(fontSize: 13.5, color: AppColors.textMedium),
                   border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(22),
                       borderSide: BorderSide.none),
@@ -555,7 +555,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   isDense: true,
                 ),
-                style: const TextStyle(fontSize: 13.5, color: AppColors.textDark),
+                style: TextStyle(fontSize: 13.5, color: AppColors.textDark),
                 textInputAction: TextInputAction.newline,
               ),
             ),
@@ -597,9 +597,9 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.error_outline, size: 48, color: AppColors.textMedium),
+            Icon(Icons.error_outline, size: 48, color: AppColors.textMedium),
             const SizedBox(height: 16),
-            Text(_error!, style: const TextStyle(fontSize: 14,
+            Text(_error!, style: TextStyle(fontSize: 14,
                 fontWeight: FontWeight.w600, color: AppColors.textMedium)),
             const SizedBox(height: 12),
             TextButton(onPressed: _init, child: const Text('Retry')),
@@ -608,7 +608,7 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
     if (_messages.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -688,7 +688,7 @@ class _DateSeparator extends StatelessWidget {
               border: Border.all(color: AppColors.cardBorder),
             ),
             child: Text(label,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMedium)),
           ),
         ),
@@ -720,7 +720,7 @@ class _MessageBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 3),
               child: Text(msg.senderName,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 11.5,
                       color: AppColors.textMedium,
                       fontWeight: FontWeight.w700)),
@@ -738,7 +738,7 @@ class _MessageBubble extends StatelessWidget {
                         colors: [AppColors.gradientStart, AppColors.gradientEnd],
                         begin: Alignment.topLeft, end: Alignment.bottomRight)
                     : null,
-                color: msg.isUser ? null : Colors.white,
+                color: msg.isUser ? null : AppColors.surfaceWhite,
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(16),
                   topRight: const Radius.circular(16),

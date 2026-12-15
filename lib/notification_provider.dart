@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'api_service.dart';
 
@@ -84,7 +85,31 @@ class NotificationsProvider extends InheritedNotifier<NotificationsNotifier> {
 // ── NotificationsNotifier — loads from API, mutates via API ──────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 class NotificationsNotifier extends ChangeNotifier {
+  NotificationsNotifier() {
+    _socketSub = ApiService.socketEvents.listen(_onSocketMessage);
+  }
+
   final List<AppNotification> _notifications = [];
+  StreamSubscription<Map<String, dynamic>>? _socketSub;
+
+  /// Guide §6: server-pushed notification events keep the badge in sync
+  /// without polling.
+  void _onSocketMessage(Map<String, dynamic> msg) {
+    switch (msg['type']) {
+      case 'unread_count':
+      case 'new_notification':
+      case 'marked_read':
+      case 'all_marked_read':
+        loadNotifications();
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    _socketSub?.cancel();
+    super.dispose();
+  }
 
   bool _loading = false;
   bool get isLoading => _loading;
@@ -99,6 +124,7 @@ class NotificationsNotifier extends ChangeNotifier {
   // ── Load from API ────────────────────────────────────────────────────────
 
   Future<void> loadNotifications() async {
+    ApiService.connectSocket();
     _loading = true;
     notifyListeners();
     try {

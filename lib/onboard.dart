@@ -399,8 +399,11 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     try {
       // 1. Log the rPPG session (temperature/EDA are not camera-measurable)
       await ApiService.logRppgSession(
-        rmssd: _rmssd,
-        asi: _asi, sessionType: 'baseline', sessionQuality: _quality,
+        rmssd: _rmssd.clamp(5.0, 300.0),
+        asi: _asi.clamp(0.0, 1.0),
+        meanTemp: 33.5,
+        meanEda: 0.5,
+        sessionType: 'baseline', sessionQuality: _quality,
       );
       // 2. Trigger rPPG predictions
       await Future.wait([
@@ -708,12 +711,17 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   }
 
   Future<bool> _saveStep7() async {
-    if (_selectedPhcId == null) return true;
+    final state = _stateCtrl.text.trim();
+    final lga = _lgaCtrl.text.trim();
+    // Previously this returned early whenever no PHC was tapped — which also
+    // silently discarded the state/LGA the user had typed, so the hospital
+    // step "didn't save" at all. Now we persist whatever was provided.
+    if (_selectedPhcId == null && state.isEmpty && lga.isEmpty) return true;
     setState(() => _phcBlockedMsg = null);
     final result = await ApiService.saveOnboardingStep(7, {
-      if (_stateCtrl.text.trim().isNotEmpty) 'state': _stateCtrl.text.trim(),
-      if (_lgaCtrl.text.trim().isNotEmpty)   'lga':   _lgaCtrl.text.trim(),
-      'registered_hcc': _selectedPhcId,
+      if (state.isNotEmpty) 'state': state,
+      if (lga.isNotEmpty) 'lga': lga,
+      if (_selectedPhcId != null) 'registered_hcc': _selectedPhcId,
     });
     final code = result['_statusCode'] as int? ?? 0;
     if (code == 400) {
@@ -818,11 +826,11 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         backgroundColor: AppColors.surfaceWhite,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, size: 20, color: AppColors.textDark),
+          icon: Icon(Icons.arrow_back, size: 20, color: AppColors.textDark),
           onPressed: _back,
         ),
         titleSpacing: 0,
-        title: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('HRV Baseline (1 min)',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700,
                   color: AppColors.textDark)),
@@ -962,12 +970,12 @@ class _OnboardingFlowState extends State<OnboardingFlow>
               ),
 
               if (!_camReady)
-                const Text('Opening camera…',
+                Text('Opening camera…',
                     style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
               const SizedBox(height: 12),
               TextButton(
                 onPressed: _next,
-                child: const Text('Skip this step',
+                child: Text('Skip this step',
                     style: TextStyle(
                         fontSize: 14, color: AppColors.textMedium, decoration: TextDecoration.underline)),
               ),
@@ -1016,10 +1024,10 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             const Icon(Icons.timer_outlined, size: 32, color: AppColors.primary),
             const SizedBox(height: 10),
             Text('Capture begins in $_countdown…',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
                     color: AppColors.textDark)),
             const SizedBox(height: 4),
-            const Text('Keep your face in frame and remain still.',
+            Text('Keep your face in frame and remain still.',
                 style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
           ]),
         ),
@@ -1074,7 +1082,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
               Column(children: [
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                   Text('${_fmt(_captureSeconds)} / ${_fmt(_targetSeconds)}',
-                      style: const TextStyle(fontSize: 28,
+                      style: TextStyle(fontSize: 28,
                           fontWeight: FontWeight.w800, color: AppColors.textDark)),
                   AnimatedBuilder(
                     animation: _pulseAnim,
@@ -1167,12 +1175,12 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
           const CircularProgressIndicator(color: AppColors.primary),
           const SizedBox(height: 20),
-          const Text('Analysing signal…',
+          Text('Analysing signal…',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
                   color: AppColors.textDark)),
           const SizedBox(height: 8),
           Text('Extracting HRV metrics from ${_greenSig.length} frames',
-              style: const TextStyle(fontSize: 13, color: AppColors.textMedium)),
+              style: TextStyle(fontSize: 13, color: AppColors.textMedium)),
         ]),
       );
 
@@ -1280,7 +1288,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
         if (!_rppgSaved) ...[
           if (canRetake) ...[
             Text('Attempt ${_retakeCount + 1} of 3',
-                style: const TextStyle(fontSize: 12, color: AppColors.textMedium)),
+                style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
             const SizedBox(height: 12),
             Row(children: [
               Expanded(
@@ -1392,11 +1400,11 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             const Icon(Icons.no_photography_outlined,
                 size: 56, color: AppColors.riskHigh),
             const SizedBox(height: 16),
-            const Text('Camera unavailable',
+            Text('Camera unavailable',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700,
                     color: AppColors.textDark)),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'Please allow camera access in your device settings, '
               'then try again.',
               textAlign: TextAlign.center,
@@ -1408,7 +1416,11 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                 setState(() => _rppgPhase = 'ready');
                 _initCamera();
               },
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  // The global theme no longer forces full width (that crashed
+                  // inside unbounded rows), so restore it for this CTA.
+                  minimumSize: const Size(double.infinity, 54)),
               child: const Text('Retry', style: TextStyle(color: Colors.white)),
             ),
           ]),
@@ -1490,7 +1502,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 16),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              side: const BorderSide(color: AppColors.cardBorder),
+              side: BorderSide(color: AppColors.cardBorder),
               foregroundColor: AppColors.textDark,
             ),
           ),
@@ -1540,26 +1552,26 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           _buildStepHeader(icon: Icons.person_outline,
               title: 'Personal Info', subtitle: 'Tell us about yourself'),
           const SizedBox(height: 24),
-          const Text('Full Name', style: AppTextStyles.inputLabel),
+          Text('Full Name', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _nameCtrl, style: AppTextStyles.inputText,
               decoration: const InputDecoration(hintText: 'Your name')),
           const SizedBox(height: 18),
-          const Text('Age', style: AppTextStyles.inputLabel),
+          Text('Age', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _ageCtrl, keyboardType: TextInputType.number,
               style: AppTextStyles.inputText,
               decoration: const InputDecoration(hintText: 'e.g. 28')),
           const SizedBox(height: 18),
-          const Text('Sex', style: AppTextStyles.inputLabel),
+          Text('Sex', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           _buildSexDropdown(),
           const SizedBox(height: 18),
-          const Text('Ethnicity', style: AppTextStyles.inputLabel),
+          Text('Ethnicity', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           _buildEthnicityDropdown(),
           const SizedBox(height: 18),
-          const Text('Phone Number', style: AppTextStyles.inputLabel),
+          Text('Phone Number', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _phoneCtrl, keyboardType: TextInputType.phone,
               style: AppTextStyles.inputText,
@@ -1591,14 +1603,14 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                       : 'Select sex',
                   style: _selectedSex != null
                       ? AppTextStyles.inputText : AppTextStyles.inputHint),
-              const Icon(Icons.keyboard_arrow_down, color: AppColors.textMedium),
+              Icon(Icons.keyboard_arrow_down, color: AppColors.textMedium),
             ]),
           ),
         ),
         if (_sexOpen)
           Container(
             margin: const EdgeInsets.only(top: 4),
-            decoration: BoxDecoration(color: Colors.white,
+            decoration: BoxDecoration(color: AppColors.surfaceWhite,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.cardBorder),
                 boxShadow: [BoxShadow(
@@ -1637,14 +1649,14 @@ class _OnboardingFlowState extends State<OnboardingFlow>
               Text(_selectedEthnicity ?? 'Select ethnicity',
                   style: _selectedEthnicity != null
                       ? AppTextStyles.inputText : AppTextStyles.inputHint),
-              const Icon(Icons.keyboard_arrow_down, color: AppColors.textMedium),
+              Icon(Icons.keyboard_arrow_down, color: AppColors.textMedium),
             ]),
           ),
         ),
         if (_ethnicityOpen)
           Container(
             margin: const EdgeInsets.only(top: 4),
-            decoration: BoxDecoration(color: Colors.white,
+            decoration: BoxDecoration(color: AppColors.surfaceWhite,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.cardBorder),
                 boxShadow: [BoxShadow(
@@ -1680,14 +1692,14 @@ class _OnboardingFlowState extends State<OnboardingFlow>
       _buildStepHeader(icon: Icons.straighten,
           title: 'Physical Measurements', subtitle: 'Height, weight & BMI'),
       const SizedBox(height: 24),
-      const Text('Height (cm)', style: AppTextStyles.inputLabel),
+      Text('Height (cm)', style: AppTextStyles.inputLabel),
       const SizedBox(height: 8),
       TextField(controller: _heightCtrl, keyboardType: TextInputType.number,
           style: AppTextStyles.inputText,
           decoration: const InputDecoration(hintText: 'e.g. 165'),
           onChanged: (_) => setState(() => _serverBmi = null)),
       const SizedBox(height: 18),
-      const Text('Weight (kg)', style: AppTextStyles.inputLabel),
+      Text('Weight (kg)', style: AppTextStyles.inputLabel),
       const SizedBox(height: 8),
       TextField(controller: _weightCtrl, keyboardType: TextInputType.number,
           style: AppTextStyles.inputText,
@@ -1731,7 +1743,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           _buildStepHeader(icon: Icons.face_retouching_natural_outlined,
               title: 'Skin Changes', subtitle: 'Acanthosis Nigricans screening'),
           const SizedBox(height: 16),
-          const Text('Acanthosis Nigricans is a darkening and thickening of the skin, '
+          Text('Acanthosis Nigricans is a darkening and thickening of the skin, '
               'often in the neck, armpits, or groin. It can be associated with insulin resistance.',
               style: AppTextStyles.screenSubtitle),
           const SizedBox(height: 24),
@@ -1776,19 +1788,19 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           _buildStepHeader(icon: Icons.calendar_today_outlined,
               title: 'Menstrual History', subtitle: 'Cycle patterns & regularity'),
           const SizedBox(height: 24),
-          const Text('Typical cycle length (days)', style: AppTextStyles.inputLabel),
+          Text('Typical cycle length (days)', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _cycleLengthCtrl,
               keyboardType: TextInputType.number, style: AppTextStyles.inputText,
               decoration: const InputDecoration(hintText: 'e.g. 28')),
           const SizedBox(height: 18),
-          const Text('Periods per year (approx.)', style: AppTextStyles.inputLabel),
+          Text('Periods per year (approx.)', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _periodsPerYearCtrl,
               keyboardType: TextInputType.number, style: AppTextStyles.inputText,
               decoration: const InputDecoration(hintText: 'e.g. 12')),
           const SizedBox(height: 20),
-          const Text('Cycle regularity', style: AppTextStyles.inputLabel),
+          Text('Cycle regularity', style: AppTextStyles.inputLabel),
           const SizedBox(height: 12),
           Row(children: [
             _buildRegularityCard('Regular',   'regular'),
@@ -1832,7 +1844,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           _buildStepHeader(icon: Icons.watch_outlined,
               title: 'Wearable Setup', subtitle: 'Connect your device (optional)'),
           const SizedBox(height: 16),
-          const Text('Connect a wearable for automatic HRV and activity data, '
+          Text('Connect a wearable for automatic HRV and activity data, '
               'or skip this step.', style: AppTextStyles.screenSubtitle),
           const SizedBox(height: 20),
           ..._wearables.map((w) {
@@ -1875,7 +1887,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                 color: AppColors.primary.withOpacity(0.05),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: AppColors.primary.withOpacity(0.15))),
-            child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Icon(Icons.info_outline, size: 16, color: AppColors.primary),
               SizedBox(width: 8),
               Expanded(child: Text(
@@ -1886,20 +1898,20 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             ]),
           ),
           const SizedBox(height: 24),
-          const Text('State', style: AppTextStyles.inputLabel),
+          Text('State', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _stateCtrl, style: AppTextStyles.inputText,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(hintText: 'e.g. Lagos',
+              decoration: InputDecoration(hintText: 'e.g. Lagos',
                   prefixIcon: Icon(Icons.location_on_outlined,
                       color: AppColors.textHint, size: 20))),
           const SizedBox(height: 16),
-          const Text('LGA (optional)', style: AppTextStyles.inputLabel),
+          Text('LGA (optional)', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
           TextField(controller: _lgaCtrl, style: AppTextStyles.inputText,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _fetchPhcs(),
-              decoration: const InputDecoration(hintText: 'e.g. Surulere',
+              decoration: InputDecoration(hintText: 'e.g. Surulere',
                   prefixIcon: Icon(Icons.place_outlined,
                       color: AppColors.textHint, size: 20))),
           const SizedBox(height: 16),
@@ -1939,7 +1951,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           ],
           if (_phcList.isNotEmpty) ...[
             const SizedBox(height: 16),
-            const Text('Select your nearest health centre', style: AppTextStyles.inputLabel),
+            Text('Select your nearest health centre', style: AppTextStyles.inputLabel),
             const SizedBox(height: 8),
             ..._phcList.map((phc) {
               final id       = phc['id']   as String? ?? '';
@@ -1983,7 +1995,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
                       if (lga.isNotEmpty || code.isNotEmpty)
                         Text([if (lga.isNotEmpty) lga,
                               if (code.isNotEmpty) code].join('  •  '),
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 12, color: AppColors.textMedium)),
                     ])),
                     if (selected)
@@ -2033,7 +2045,7 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           const SizedBox(height: 28),
           _buildNavButtons(showSkip: true),
           const SizedBox(height: 8),
-          const Center(child: Text(
+          Center(child: Text(
             'You can set or change your health centre any time\nfrom your profile settings.',
             style: AppTextStyles.smallText, textAlign: TextAlign.center,
           )),
@@ -2054,19 +2066,18 @@ class _PrepChip extends StatelessWidget {
                 color: AppColors.primary.withOpacity(0.08), shape: BoxShape.circle),
             child: Icon(icon, size: 18, color: AppColors.primary)),
         const SizedBox(height: 4),
-        Text(label, style: const TextStyle(fontSize: 10, color: AppColors.textMedium)),
+        Text(label, style: TextStyle(fontSize: 10, color: AppColors.textMedium)),
       ]);
 }
 
 class _LiveMetric extends StatelessWidget {
-  final String label, value; final Color color;
-  const _LiveMetric({required this.label, required this.value,
-      this.color = AppColors.textDark});
+  final String label, value; final Color? color;
+  const _LiveMetric({required this.label, required this.value, this.color});
   @override
   Widget build(BuildContext context) => Expanded(child: Column(children: [
         Text(value, style: TextStyle(fontSize: 13,
-            fontWeight: FontWeight.w700, color: color)),
-        Text(label, style: const TextStyle(fontSize: 9, color: AppColors.textMedium)),
+            fontWeight: FontWeight.w700, color: color ?? AppColors.textDark)),
+        Text(label, style: TextStyle(fontSize: 9, color: AppColors.textMedium)),
       ]));
 }
 
@@ -2080,7 +2091,7 @@ class _MetricPill extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: color.withOpacity(0.4))),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
+          Text(label, style: TextStyle(fontSize: 11, color: AppColors.textMedium)),
           const SizedBox(width: 4),
           Text(value, style: TextStyle(fontSize: 12,
               fontWeight: FontWeight.w700, color: color)),
@@ -2102,7 +2113,7 @@ class _HrvBox extends StatelessWidget {
                 color: (isGood ? AppColors.riskLow : AppColors.warningAmber)
                     .withOpacity(0.25))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: const TextStyle(fontSize: 11,
+          Text(label, style: TextStyle(fontSize: 11,
               color: AppColors.textMedium, fontWeight: FontWeight.w500)),
           const SizedBox(height: 4),
           RichText(text: TextSpan(children: [
@@ -2110,10 +2121,10 @@ class _HrvBox extends StatelessWidget {
                 fontWeight: FontWeight.w800,
                 color: isGood ? AppColors.riskLow : AppColors.warningAmber)),
             TextSpan(text: ' $unit',
-                style: const TextStyle(fontSize: 11, color: AppColors.textMedium)),
+                style: TextStyle(fontSize: 11, color: AppColors.textMedium)),
           ])),
           const SizedBox(height: 3),
-          Text(normal, style: const TextStyle(fontSize: 10, color: AppColors.textLight)),
+          Text(normal, style: TextStyle(fontSize: 10, color: AppColors.textLight)),
         ]),
       );
 }

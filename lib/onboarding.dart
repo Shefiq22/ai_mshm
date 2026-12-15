@@ -153,7 +153,7 @@
 //       body: SafeArea(
 //         child: Stack(children: [
 //           // Camera preview simulation
-//           Container(color: const Color(0xFF1A1A2E)),
+//           Container(color: AppColors.textDark),
 
 //           if (!_done) Column(children: [
 //             const SizedBox(height: 20),

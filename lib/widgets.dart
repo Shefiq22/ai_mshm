@@ -57,7 +57,7 @@ class BackRow extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.arrow_back_ios_new, size: 16, color: AppColors.textMedium),
+          Icon(Icons.arrow_back_ios_new, size: 16, color: AppColors.textMedium),
           const SizedBox(width: 4),
           Text(label, style: AppTextStyles.backArrow),
         ],
@@ -71,7 +71,7 @@ class BrandBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Text('AIMHER', style: AppTextStyles.brandSmall);
+    return Text('AIMHER', style: AppTextStyles.brandSmall);
   }
 }
 
