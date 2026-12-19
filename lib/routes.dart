@@ -38,6 +38,7 @@ class AppRoutes {
   static const String shapDetail = '/risk/shap';
   static const String triageNoLabs = '/risk/triage';
   static const String profile = '/profile';
+  static const String demographics = '/profile/demographics';
   static const String notifications = '/settings/notifications';
   static const String privacy = '/settings/privacy';
   static const String devices = '/settings/devices';

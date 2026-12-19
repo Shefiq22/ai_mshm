@@ -742,10 +742,10 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
       });
 
       // HRV now lives on its own dashboard card — always mark skipped here.
+      // Backend rejects explicit nulls ("may not be null") — when skipping,
+      // omit the HRV fields entirely.
       await ApiService.submitHrvData({
         'session_id': _sessionId,
-        'hrv_sdnn_ms': null,
-        'hrv_rmssd_ms': null,
         'skipped': true,
       });
 
@@ -1383,10 +1383,10 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
       await ApiService.saveEveningCheckinData(_sessionId!, body);
 
       // HRV now lives on its own dashboard card — always mark skipped here.
+      // Backend rejects explicit nulls ("may not be null") — when skipping,
+      // omit the HRV fields entirely.
       await ApiService.submitHrvData({
         'session_id': _sessionId,
-        'hrv_sdnn_ms': null,
-        'hrv_rmssd_ms': null,
         'skipped': true,
       });
 

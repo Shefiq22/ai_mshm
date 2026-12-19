@@ -6,7 +6,9 @@ import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
 import 'api_service.dart';
+import 'notification_provider.dart';
 import 'reminder_service.dart';
+import 'subscription_service.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ProfileScreen  (P9)
@@ -148,11 +150,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
     if (confirmed == true && mounted) {
-      // Best-effort push unsubscribe (no-op if backend/token not configured).
-      try {
-        await ApiService.unsubscribePush();
-      } catch (_) {}
+      // ApiService.logout() blacklists the refresh token, unsubscribes this
+      // device's push endpoint and clears local tokens + account-scoped prefs.
       await ApiService.logout();
+      // Drop the previous account's plan state so the next sign-in on this
+      // device doesn't inherit it.
+      SubscriptionService.instance.clear();
+      // Drop the previous account's notifications from memory so they can't
+      // leak into the next sign-in on this device.
+      NotificationsProvider.of(context).clearAll();
       // Stop reminders immediately — notifications must never arrive while
       // signed out.
       ReminderService.stop();
@@ -589,6 +595,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _buildSection(
                 title: 'Health Data',
                 rows: [
+                  _SettingsRow(
+                    icon: Icons.badge_outlined,
+                    iconBg: const Color(0xFFE8F5E9),
+                    iconColor: AppColors.primary,
+                    label: 'Demographics',
+                    subtitle: 'Age, gender, physical stats',
+                    onTap: () =>
+                        Navigator.pushNamed(context, AppRoutes.demographics),
+                  ),
+                  Divider(height: 1, color: AppColors.divider, indent: 60),
                   _SettingsRow(
                     icon: Icons.local_hospital_outlined,
                     iconBg: const Color(0xFFE8F5E9),
@@ -1412,20 +1428,11 @@ class _NotificationSettingsScreenState
         'dnd_end': _quietHours ? _fmt(_quietTo) : null,
       };
       final res = await ApiService.updateNotificationSettings(body);
-      // Connect push subscription endpoints (best-effort).
-      // Native FCM/APNs token is required for real delivery; this keeps the
-      // backend endpoint wired without faking a web push subscription.
-      try {
-        if (pushEnabled) {
-          await ApiService.subscribePush({
-            'platform': 'flutter',
-            'enabled': true,
-            'note': 'native_push_token_required',
-          });
-        } else {
-          await ApiService.unsubscribePush();
-        }
-      } catch (_) {}
+      // NOTE: /notifications/push-subscribe/ expects a Web Push subscription
+      // (endpoint + p256dh + auth keys). This app has no FCM/APNs integration,
+      // so there is no native push token to register — calling it would just
+      // produce a guaranteed 400. Remote push delivery is a known gap; local
+      // scheduled reminders (ReminderService) are the working channel.
       if (!mounted) return;
       final ok = ApiService.isSuccess(res);
       setState(() {

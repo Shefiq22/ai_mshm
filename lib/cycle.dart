@@ -696,8 +696,10 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
           '${d.year}-${d.month.toString().padLeft(2, '0')}-'
           '${d.day.toString().padLeft(2, '0')}';
 
+      // API bleeding_scores are 1–4 (Spotting=1 … Heavy=4); the local
+      // _intensity map is 0–3, so shift up by one before sending.
       final List<int> bleedingScores =
-          _days.map((d) => (_intensity[d] ?? 2)).toList();
+          _days.map((d) => (_intensity[d] ?? 2) + 1).toList();
 
       final logResult = await ApiService.logMenstrualCycle(
         periodStartDate: fmt(_startDate!),

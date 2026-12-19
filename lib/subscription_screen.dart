@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'api_service.dart';
 import 'app_colors.dart';
 import 'app_textstyles.dart';
+import 'subscription_service.dart';
 
 /// Subscription / plan selection screen.
 ///
@@ -18,12 +21,21 @@ class SubscriptionScreen extends StatefulWidget {
 }
 
 class _SubscriptionScreenState extends State<SubscriptionScreen> {
-  bool _annual = false;
+  SubscriptionStatus? _current;
   // Which plan is currently starting checkout (null = none). Tracking the
   // plan keeps the spinner on the card the user tapped instead of showing
   // both plans as loading.
   String? _busyPlan;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _current = SubscriptionService.instance.status;
+    SubscriptionService.instance.refreshNow().then((s) {
+      if (mounted) setState(() => _current = s);
+    });
+  }
 
   static const _kBasicFeatures = [
     'Daily check-ins (morning & evening)',
@@ -49,11 +61,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     try {
       final res = await ApiService.initiatePayment(
         plan: plan,
-        billingCycle: _annual ? 'annual' : 'monthly',
         // callback_url is backend-dependent for mobile deep-link return.
         callbackUrl: null,
       );
       if (!mounted) return;
+      // Paystack is not configured on the backend yet (initiate → 502) —
+      // surface a clear message instead of a generic failure.
+      if (!ApiService.isSuccess(res)) {
+        setState(() {
+          _busyPlan = null;
+          _error = 'Payments are temporarily unavailable. Please try again later.';
+        });
+        return;
+      }
       final data = res['data'];
       final payload = data is Map<String, dynamic> ? data : res;
       final url = _firstString(payload, const [
@@ -88,6 +108,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       );
       if (!mounted) return;
       setState(() => _busyPlan = null);
+      // Refresh cached subscription status whether or not verification
+      // succeeded — the backend may have confirmed via Paystack webhook.
+      unawaited(SubscriptionService.instance.refreshNow());
       if (paid == true) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Payment confirmed — enjoy Premium access!')));
@@ -133,20 +156,38 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           children: [
+            if (_current != null) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 12),
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: AppColors.primary.withOpacity(0.25)),
+                ),
+                child: Text(
+                  'Current plan: ${_current!.plan[0].toUpperCase()}${_current!.plan.substring(1)}'
+                  '${_current!.isTrial ? ' (trial)' : ''}'
+                  '${_current!.isActive ? ' — ${_current!.daysRemaining} day${_current!.daysRemaining == 1 ? '' : 's'} left' : ' — expired'}',
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary),
+                ),
+              ),
+            ],
             Text('Unlock the full Al-MSHM experience. Cancel anytime.',
                 style: AppTextStyles.bodyText
                     .copyWith(color: AppColors.textLight)),
             const SizedBox(height: 20),
-            _BillingToggle(
-              annual: _annual,
-              onChanged: (v) => setState(() => _annual = v),
-            ),
-            const SizedBox(height: 20),
             _PlanCard(
               name: 'BASIC',
-              price: _annual ? '₦24,000' : '₦2,500',
-              period: _annual ? '/year (₦2,000/mo)' : '/month',
-              billed: _annual ? 'billed annually' : 'billed monthly',
+              price: '₦2,500',
+              period: '/month',
+              billed: 'billed monthly',
               features: _kBasicFeatures,
               highlighted: false,
               busy: _busyPlan == 'basic',
@@ -156,9 +197,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             const SizedBox(height: 14),
             _PlanCard(
               name: 'PREMIUM',
-              price: _annual ? '₦48,000' : '₦5,000',
-              period: _annual ? '/year (₦4,000/mo)' : '/month',
-              billed: _annual ? 'billed annually' : 'billed monthly',
+              price: '₦5,000',
+              period: '/month',
+              billed: 'billed monthly',
               features: _kPremiumFeatures,
               highlighted: true,
               busy: _busyPlan == 'premium',
@@ -174,64 +215,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _BillingToggle extends StatelessWidget {
-  final bool annual;
-  final ValueChanged<bool> onChanged;
-  const _BillingToggle({required this.annual, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    Widget seg(String label, bool selected, VoidCallback onTap,
-            {Widget? trailing}) =>
-        Expanded(
-          child: GestureDetector(
-            onTap: onTap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              decoration: BoxDecoration(
-                color: selected ? AppColors.primary : Colors.transparent,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(label,
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: selected ? Colors.white : AppColors.textDark)),
-                  if (trailing != null) ...[const SizedBox(width: 6), trailing],
-                ],
-              ),
-            ),
-          ),
-        );
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceLight,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(children: [
-        seg('Monthly', !annual, () => onChanged(false)),
-        seg('Annual', annual, () => onChanged(true),
-            trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                  color: annual ? Colors.white24 : AppColors.riskLow,
-                  borderRadius: BorderRadius.circular(8)),
-              child: Text('Save 20%',
-                  style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: annual ? Colors.white : Colors.white)),
-            )),
-      ]),
     );
   }
 }

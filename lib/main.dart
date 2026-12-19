@@ -28,18 +28,57 @@ import 'profile.dart';
 import 'data_privacy.dart';
 import 'connected_devices.dart';
 import 'phc_settings.dart';
+import 'demographics.dart';
 import 'reminder_service.dart';
 import 'rppg_sensor_screen.dart';
 import 'subscription_screen.dart';
+import 'subscription_gate.dart';
+import 'subscription_service.dart';
 
 final _notificationsNotifier = NotificationsNotifier();
 
+/// Root navigator key — lets the global 402 interceptor show the
+/// subscription paywall from anywhere in the app.
+final GlobalKey<NavigatorState> appNavigatorKey =
+    GlobalKey<NavigatorState>();
+
+bool _paywallOpen = false;
+
+/// HTTP 402 `subscription_inactive` handler: the server now enforces
+/// subscriptions, so any gated endpoint can reject mid-session. Update the
+/// cached status (gates react immediately) and show the paywall once.
+void _handleSubscriptionInactive(Map<String, dynamic> body) {
+  // _decode() can run mid-frame; defer so status listeners' setState and
+  // the dialog push never land inside a build/layout phase.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final data = body['data'];
+    if (data is Map) {
+      SubscriptionService.instance
+          .applyInactivePayload(Map<String, dynamic>.from(data));
+    }
+    if (_paywallOpen) return;
+    final ctx = appNavigatorKey.currentContext;
+    if (ctx == null) return;
+    _paywallOpen = true;
+    final message = body['message']?.toString();
+    showDialog<void>(
+      context: ctx,
+      barrierDismissible: false,
+      builder: (_) => SubscriptionPaywall(message: message),
+    ).whenComplete(() => _paywallOpen = false);
+  });
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ApiService.onSubscriptionInactive = _handleSubscriptionInactive;
   // Restore the saved theme before first frame so there's no light flash.
   final prefs = await SharedPreferences.getInstance();
   AppColors.setDarkMode(prefs.getBool('app_dark_mode') ?? false);
   ApiService.wakeUp();
+  // Restore the cached subscription status so gates can decide instantly on
+  // cold start; the network refresh happens in the background afterwards.
+  unawaited(SubscriptionService.instance.restoreCache());
   runApp(
     NotificationsProvider(
       notifier: _notificationsNotifier,
@@ -65,6 +104,7 @@ class MyApp extends StatelessWidget {
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,
         themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+        navigatorKey: appNavigatorKey,
         // Clamp OS text scaling so large accessibility fonts can't blow up
         // dashboard cards into RenderFlex overflows on small phones.
         builder: (context, child) {
@@ -90,30 +130,52 @@ class MyApp extends StatelessWidget {
           AppRoutes.forgotPassword: (_) => const ForgotPasswordScreen(),
           AppRoutes.emailVerify: (_) => const EmailVerifyScreen(),
           AppRoutes.OnboardingFlow: (_) => const OnboardingFlow(),
-          AppRoutes.dashboard: (_) => const DashboardScreen(),
-          AppRoutes.morningCheckin: (_) => const MorningCheckinScreen(),
-          AppRoutes.eveningCheckin: (_) => const EveningCheckinScreen(),
-          AppRoutes.periodLog: (_) => const PeriodLogScreen(),
-          AppRoutes.cycleCalendar: (_) => const CycleCalendarScreen(),
-          AppRoutes.weeklyTools: (_) => const WeeklyToolsScreen(),
-          AppRoutes.dailyTools: (_) => const DailyToolsScreen(),
-          AppRoutes.continuousTools: (_) => const ContinuousToolsScreen(),
-          AppRoutes.moodRiskResults: (_) => const WeeklyToolsResultsScreen(),
-          AppRoutes.mfgScreen: (_) => const MfgScreen(),
-          AppRoutes.phq4Screen: (_) => const Phq4Screen(),
-          AppRoutes.affectGridScreen: (_) => const AffectGridScreen(),
-          AppRoutes.cognitiveLoadScreen: (_) => const CognitiveLoadScreen(),
-          AppRoutes.sleepSatisfactionScreen: (_) =>
-              const SleepSatisfactionScreen(),
-          AppRoutes.labUpload:               (_) => const LabUploadScreen(),
-          AppRoutes.ultrasoundUpload: (_) => const UltrasoundUploadScreen(),
-          AppRoutes.clinicalStatus: (_) => const ClinicalStatusScreen(),
-          AppRoutes.riskScore: (_) => const RiskScoreScreen(),
-          AppRoutes.riskTrend: (_) => const RiskTrendScreen(),
-          AppRoutes.shapDetail: (_) => const ShapDetailScreen(),
-          AppRoutes.triageNoLabs: (_) => const TriageNoLabsScreen(),
+          // HARD gate — core daily use requires an active trial/plan.
+          AppRoutes.dashboard: (_) => const SubscriptionGate(
+              hard: true, child: DashboardScreen()),
+          AppRoutes.morningCheckin: (_) => const SubscriptionGate(
+              hard: true, child: MorningCheckinScreen()),
+          AppRoutes.eveningCheckin: (_) => const SubscriptionGate(
+              hard: true, child: EveningCheckinScreen()),
+          AppRoutes.periodLog: (_) => const SubscriptionGate(
+              hard: true, child: PeriodLogScreen()),
+          AppRoutes.cycleCalendar: (_) => const SubscriptionGate(
+              hard: true, child: CycleCalendarScreen()),
+          AppRoutes.sensor: (_) => const SubscriptionGate(
+              hard: true, child: RppgSensorScreen()),
+          // SOFT gate — premium features prompt an upgrade but allow going back.
+          AppRoutes.weeklyTools: (_) => const SubscriptionGate(
+              premium: true, child: WeeklyToolsScreen()),
+          AppRoutes.moodRiskResults: (_) => const SubscriptionGate(
+              premium: true, child: WeeklyToolsResultsScreen()),
+          AppRoutes.mfgScreen: (_) => const SubscriptionGate(
+              premium: true, child: MfgScreen()),
+          AppRoutes.phq4Screen: (_) => const SubscriptionGate(
+              premium: true, child: Phq4Screen()),
+          AppRoutes.affectGridScreen: (_) => const SubscriptionGate(
+              premium: true, child: AffectGridScreen()),
+          AppRoutes.cognitiveLoadScreen: (_) => const SubscriptionGate(
+              premium: true, child: CognitiveLoadScreen()),
+          AppRoutes.sleepSatisfactionScreen: (_) => const SubscriptionGate(
+              premium: true, child: SleepSatisfactionScreen()),
+          AppRoutes.labUpload: (_) => const SubscriptionGate(
+              premium: true, child: LabUploadScreen()),
+          AppRoutes.ultrasoundUpload: (_) => const SubscriptionGate(
+              premium: true, child: UltrasoundUploadScreen()),
+          AppRoutes.clinicalStatus: (_) => const SubscriptionGate(
+              premium: true, child: ClinicalStatusScreen()),
+          AppRoutes.riskScore: (_) => const SubscriptionGate(
+              premium: true, child: RiskScoreScreen()),
+          AppRoutes.riskTrend: (_) => const SubscriptionGate(
+              premium: true, child: RiskTrendScreen()),
+          AppRoutes.shapDetail: (_) => const SubscriptionGate(
+              premium: true, child: ShapDetailScreen()),
+          AppRoutes.triageNoLabs: (_) => const SubscriptionGate(
+              premium: true, child: TriageNoLabsScreen()),
+          AppRoutes.healthConditionPrediction: (_) => const SubscriptionGate(
+              premium: true, child: RiskScoreScreen()),
           AppRoutes.profile: (_) => const ProfileScreen(),
-          AppRoutes.sensor: (_) => const RppgSensorScreen(),
+          AppRoutes.demographics: (_) => const DemographicsScreen(),
           AppRoutes.chat: (_) => const ConversationsListScreen(),
           AppRoutes.resetPassword: (_) => const ResetPasswordScreen(),
           AppRoutes.phcSettings: (_) => const PhcSettingsScreen(),
@@ -124,7 +186,8 @@ class MyApp extends StatelessWidget {
           AppRoutes.subscription: (_) => const SubscriptionScreen(),
 
           // ── Stub screens (not yet implemented) ──────────────────────────────
-          AppRoutes.healthConditionPrediction: (_) => const RiskScoreScreen(),
+          AppRoutes.dailyTools: (_) => const DailyToolsScreen(),
+          AppRoutes.continuousTools: (_) => const ContinuousToolsScreen(),
           AppRoutes.clinicianLogin: (_) =>
               const _StubScreen(title: 'Clinician Login'),
           AppRoutes.clinicianPanel: (_) =>

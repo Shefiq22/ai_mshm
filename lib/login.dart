@@ -6,6 +6,7 @@ import 'routes.dart';
 import 'widgets.dart';
 import 'api_service.dart';
 import 'reminder_service.dart';
+import 'subscription_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -84,9 +85,11 @@ class _LoginScreenState extends State<LoginScreen>
         final user  = data['user']  as Map<String, dynamic>;
         final route = _routeFor(user);
 
-        // A successful login starts the notification window (and the 7-day
-        // session clock was already written by ApiService.login).
+        // A successful login starts the notification window (and the session
+        // clock was already written by ApiService.login). Refresh the cached
+        // subscription status so gates see this account's real plan.
         unawaited(ReminderService.init());
+        unawaited(SubscriptionService.instance.refreshNow());
 
         if (route == AppRoutes.OnboardingFlow) {
           final step = (user['onboarding_step'] as num?)?.toInt() ?? 0;

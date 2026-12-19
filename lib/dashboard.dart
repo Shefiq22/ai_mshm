@@ -13,6 +13,7 @@ import 'notification_provider.dart';
 import 'tool_card.dart';
 import 'rppg_capture_screen.dart';
 import 'wellness_popup.dart';
+import 'subscription_service.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -193,6 +194,9 @@ class _DashboardScreenState extends State<DashboardScreen>
     // automatically whenever the app returns to the foreground so scores,
     // check-in status and tool "Due" states are never stale.
     if (state == AppLifecycleState.resumed && mounted) {
+      // Plan status may have changed while away (trial expiry, payment) —
+      // refresh the cached subscription so gates stay accurate.
+      SubscriptionService.instance.refreshNow();
       _loadTodayStatus();
       _loadToolsCompletion();
       _loadTodaySummary();

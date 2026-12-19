@@ -1,10 +1,8 @@
-import 'dart:convert';
-
 import 'package:ai_mshm/app_colors.dart';
 import 'package:ai_mshm/app_textstyles.dart';
 import 'package:ai_mshm/widgets.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 
 // ─── Screen 20: Lab Results Upload ───────────────────────────────────────────
@@ -16,7 +14,7 @@ class LabUploadScreen extends StatefulWidget {
 
 class _LabUploadState extends State<LabUploadScreen>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 2, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this);
   final Map<String, TextEditingController> _fields = {
     'LH (IU/L)': TextEditingController(),
     'FSH (IU/L)': TextEditingController(),
@@ -30,22 +28,35 @@ class _LabUploadState extends State<LabUploadScreen>
   };
 
   // API field key mapping: display label → snake_case backend key
+  // (must match the /direct/lab-results supported keys exactly).
   static const Map<String, String> _apiKeys = {
     'LH (IU/L)': 'lh',
     'FSH (IU/L)': 'fsh',
     'AMH (ng/mL)': 'amh',
-    'Free Testosterone (pg/mL)': 'free_testosterone',
+    'Free Testosterone (pg/mL)': 'testosterone',
     'DHEAS (μg/dL)': 'dheas',
-    'Fasting Glucose (mg/dL)': 'fasting_glucose',
+    'Fasting Glucose (mg/dL)': 'glucose',
     'Fasting Insulin (μIU/mL)': 'fasting_insulin',
     'HbA1c (%)': 'hba1c',
     'TSH (mIU/L)': 'tsh',
+  };
+  static final Map<String, String> _labelsByApiKey = {
+    for (final e in _apiKeys.entries) e.value: e.key,
   };
 
   bool _uploading = false;
   bool _saving = false;
   String? _saveError;
-  bool _saveSuccess = false;
+
+  // Upload flow state: the document id links saved values back to the
+  // uploaded report (POST /direct/lab-results document_id).
+  String? _documentId;
+  String? _uploadedFileName;
+  String? _extractionStatus;
+
+  // Saved-results history (GET /direct/lab-results/).
+  List<Map<String, dynamic>> _history = [];
+  bool _loadingHistory = false;
 
   double? get _lhFsh {
     final lh = double.tryParse(_fields['LH (IU/L)']?.text ?? '');
@@ -62,6 +73,12 @@ class _LabUploadState extends State<LabUploadScreen>
   }
 
   @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  @override
   void dispose() {
     _tabs.dispose();
     for (final c in _fields.values) {
@@ -70,24 +87,47 @@ class _LabUploadState extends State<LabUploadScreen>
     super.dispose();
   }
 
+  Future<void> _loadHistory() async {
+    setState(() => _loadingHistory = true);
+    try {
+      final res = await ApiService.getLabResults();
+      if (!mounted) return;
+      if (ApiService.isSuccess(res)) {
+        final data = res['data'];
+        setState(() {
+          _history = data is List
+              ? data.whereType<Map<String, dynamic>>().toList()
+              : const [];
+        });
+      }
+    } catch (_) {
+      // History is best-effort — the entry form still works offline of it.
+    } finally {
+      if (mounted) setState(() => _loadingHistory = false);
+    }
+  }
+
+  /// Collects only the filled fields as {api_key: value} for the API.
+  Map<String, double> _collectValues() {
+    final values = <String, double>{};
+    for (final entry in _fields.entries) {
+      final val = double.tryParse(entry.value.text.trim());
+      final apiKey = _apiKeys[entry.key];
+      if (val != null && apiKey != null && val >= 0) {
+        values[apiKey] = val;
+      }
+    }
+    return values;
+  }
+
   Future<void> _saveLabResults() async {
     setState(() {
       _saving = true;
       _saveError = null;
-      _saveSuccess = false;
     });
     try {
-      // Build payload with only filled fields
-      final body = <String, dynamic>{};
-      for (final entry in _fields.entries) {
-        final val = double.tryParse(entry.value.text.trim());
-        if (val != null) {
-          final apiKey = _apiKeys[entry.key];
-          if (apiKey != null) body[apiKey] = val;
-        }
-      }
-
-      if (body.isEmpty) {
+      final values = _collectValues();
+      if (values.isEmpty) {
         setState(() {
           _saveError = 'Please enter at least one lab value before saving.';
           _saving = false;
@@ -95,30 +135,32 @@ class _LabUploadState extends State<LabUploadScreen>
         return;
       }
 
-      // Include computed values if available
-      if (_lhFsh != null)
-        body['lh_fsh_ratio'] = double.parse(_lhFsh!.toStringAsFixed(3));
-      if (_homaIr != null)
-        body['homa_ir'] = double.parse(_homaIr!.toStringAsFixed(3));
-
-      // The backend has no lab-results upload endpoint yet (guide: UI-only),
-      // so values are persisted locally on this device until sync is supported.
-      final prefs = await SharedPreferences.getInstance();
-      final payload = jsonEncode({
-        ...body,
-        'saved_at': DateTime.now().toIso8601String(),
-      });
-      await prefs.setString('lab_results', payload);
+      // POST /direct/lab-results/ — values nested under "values"; the
+      // document_id links entries saved from an uploaded report.
+      final res = await ApiService.saveLabResults(
+        values: values,
+        documentId: _documentId,
+      );
       if (!mounted) return;
+      if (!ApiService.isSuccess(res)) {
+        final msg = res['message'] ?? res['detail'] ?? res['error'];
+        setState(() {
+          _saveError = msg is String && msg.isNotEmpty
+              ? msg
+              : 'Could not save lab results. Please try again.';
+          _saving = false;
+        });
+        return;
+      }
 
       setState(() {
         _saving = false;
-        _saveSuccess = true;
       });
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Lab results saved on this device ✓'),
+        content: Text('Lab results saved ✓'),
         backgroundColor: AppColors.primary,
       ));
+      _loadHistory();
       Navigator.pop(context);
     } catch (e) {
       if (mounted) {
@@ -129,6 +171,79 @@ class _LabUploadState extends State<LabUploadScreen>
           _saving = false;
         });
       }
+    }
+  }
+
+  /// Picks a PDF/JPG/PNG (≤10 MB), uploads it to /direct/lab-documents/ and
+  /// prefills the entry form with the extracted candidate values for review.
+  Future<void> _pickAndUpload() async {
+    if (_uploading) return;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+    );
+    final picked = result?.files.single;
+    final path = picked?.path;
+    if (picked == null || path == null || !mounted) return;
+
+    // Client-side guard matching the API limit (10 MB).
+    if (picked.size > 10 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('File is over 10 MB. Please choose a smaller file.')));
+      return;
+    }
+
+    setState(() {
+      _uploading = true;
+      _saveError = null;
+    });
+    try {
+      final res = await ApiService.uploadLabDocument(path);
+      if (!mounted) return;
+      if (!ApiService.isSuccess(res)) {
+        final msg = res['message'] ?? res['detail'] ?? res['error'];
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(msg is String && msg.isNotEmpty
+                ? msg
+                : 'Upload failed. Please try again.')));
+        return;
+      }
+      final data = res['data'];
+      if (data is! Map) return;
+      final doc = Map<String, dynamic>.from(data);
+      _documentId = doc['id']?.toString();
+      _uploadedFileName = doc['original_filename']?.toString() ??
+          picked.name;
+      _extractionStatus = doc['extraction_status']?.toString();
+
+      // Prefill the form with extracted candidate values — the patient must
+      // review/edit before saving (API treats them as suggestions).
+      final extracted = doc['extracted_values'];
+      if (extracted is Map) {
+        for (final e in extracted.entries) {
+          final label = _labelsByApiKey[e.key.toString()];
+          final controller = label == null ? null : _fields[label];
+          if (controller != null) {
+            controller.text = e.value?.toString() ?? '';
+          }
+        }
+      }
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_extractionStatus == 'review'
+            ? 'Values extracted — review and save below.'
+            : 'Report uploaded — enter values manually below.'),
+        backgroundColor: AppColors.primary,
+      ));
+      // Jump to the manual tab so the patient reviews the prefilled values.
+      _tabs.animateTo(0);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Upload failed. Check your connection and retry.')));
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
   }
 
@@ -148,7 +263,11 @@ class _LabUploadState extends State<LabUploadScreen>
           labelColor: AppColors.primary,
           unselectedLabelColor: AppColors.textMedium,
           indicatorColor: AppColors.primary,
-          tabs: const [Tab(text: 'Manual Entry'), Tab(text: 'Upload PDF')],
+          tabs: const [
+            Tab(text: 'Manual Entry'),
+            Tab(text: 'Upload Report'),
+            Tab(text: 'History'),
+          ],
         ),
       ),
       body: TabBarView(controller: _tabs, children: [
@@ -240,18 +359,13 @@ class _LabUploadState extends State<LabUploadScreen>
           ]),
         ),
 
-        // ── Upload PDF tab — no endpoint for file upload yet, leave as UI ──
-        Padding(
+        // ── Upload Report tab — PDF/JPG/PNG → /direct/lab-documents/ ──
+        SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Column(children: [
             const SizedBox(height: 20),
             GestureDetector(
-              onTap: () async {
-                // File picker integration left for native plugin implementation
-                setState(() => _uploading = true);
-                await Future.delayed(const Duration(seconds: 2));
-                setState(() => _uploading = false);
-              },
+              onTap: _pickAndUpload,
               child: Container(
                 height: 180,
                 width: double.infinity,
@@ -270,7 +384,7 @@ class _LabUploadState extends State<LabUploadScreen>
                         children: [
                           CircularProgressIndicator(color: AppColors.primary),
                           SizedBox(height: 12),
-                          Text('Processing PDF...',
+                          Text('Uploading & extracting values...',
                               style: AppTextStyles.cardSubtitle),
                         ],
                       )
@@ -283,12 +397,36 @@ class _LabUploadState extends State<LabUploadScreen>
                           Text('Tap to upload PDF, JPG, or PNG',
                               style: AppTextStyles.cardTitle),
                           SizedBox(height: 4),
-                          Text('AI will extract lab values automatically',
+                          Text('Values are extracted for your review',
                               style: AppTextStyles.cardSubtitle),
                         ],
                       ),
               ),
             ),
+            if (_uploadedFileName != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: AppColors.primary.withOpacity(0.25)),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.description_outlined,
+                      size: 18, color: AppColors.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '$_uploadedFileName'
+                      '${_extractionStatus == 'review' ? ' — values extracted, review on Manual Entry tab' : ''}',
+                      style: AppTextStyles.smallText,
+                    ),
+                  ),
+                ]),
+              ),
+            ],
             const SizedBox(height: 20),
             Container(
               padding: const EdgeInsets.all(14),
@@ -304,7 +442,8 @@ class _LabUploadState extends State<LabUploadScreen>
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Extracted values will be shown for your review before saving.',
+                    'Extracted values are suggestions only — review and edit '
+                    'them on the Manual Entry tab before saving.',
                     style: AppTextStyles.smallText
                         .copyWith(color: AppColors.warningAmber),
                   ),
@@ -313,6 +452,51 @@ class _LabUploadState extends State<LabUploadScreen>
             ),
           ]),
         ),
+
+        // ── History tab — GET /direct/lab-results/ ──
+        _loadingHistory
+            ? const Center(child: CircularProgressIndicator())
+            : _history.isEmpty
+                ? Center(
+                    child: Text('No saved lab results yet.',
+                        style: AppTextStyles.cardSubtitle))
+                : ListView.separated(
+                    padding: const EdgeInsets.all(20),
+                    itemCount: _history.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (_, i) {
+                      final item = _history[i];
+                      final values = item['values'];
+                      final chips = values is Map
+                          ? values.entries
+                              .map((e) =>
+                                  '${e.key}: ${e.value}')
+                              .join('  ·  ')
+                          : '';
+                      return Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceWhite,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.cardBorder),
+                        ),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item['result_date']?.toString() ??
+                                    (item['created_at']?.toString() ?? ''),
+                                style: AppTextStyles.cardTitle
+                                    .copyWith(fontSize: 14),
+                              ),
+                              if (chips.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(chips, style: AppTextStyles.smallText),
+                              ],
+                            ]),
+                      );
+                    },
+                  ),
       ]),
     );
   }

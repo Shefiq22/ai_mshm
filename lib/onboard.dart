@@ -61,10 +61,12 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   // ── Step 5 ────────────────────────────────────────────────────────────────
   String? _selectedWearable;
   final List<Map<String, dynamic>> _wearables = [
-    {'label': 'Apple Watch', 'icon': Icons.watch,           'value': 'apple_watch'},
-    {'label': 'Fitbit',      'icon': Icons.fitness_center,  'value': 'fitbit'},
-    {'label': 'Garmin',      'icon': Icons.directions_run,  'value': 'garmin'},
-    {'label': 'Oura Ring',   'icon': Icons.circle_outlined, 'value': 'oura_ring'},
+    {'label': 'No wearable — skip', 'icon': Icons.block,           'value': 'none'},
+    {'label': 'Apple Watch',       'icon': Icons.watch,            'value': 'apple_watch'},
+    {'label': 'Fitbit',            'icon': Icons.fitness_center,   'value': 'fitbit'},
+    {'label': 'Garmin',            'icon': Icons.directions_run,   'value': 'garmin'},
+    {'label': 'Oura Ring',         'icon': Icons.circle_outlined,  'value': 'oura_ring'},
+    {'label': 'WHOOP',             'icon': Icons.favorite_border,  'value': 'whoop'},
   ];
 
   // ── Step 6: embedded rPPG ─────────────────────────────────────────────────

@@ -7,6 +7,14 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_colors.dart';
 
+/// Tri-state result of a token-refresh attempt. A failed refresh is NOT
+/// always a dead session: a 4xx from /auth/token/refresh/ means the refresh
+/// token was revoked/expired (re-login required), but a timeout, socket
+/// error or 5xx is a transient backend/network problem and must NOT erase
+/// the saved session — otherwise a brief outage while the access token is
+/// expired logs the user out for no reason.
+enum _RefreshOutcome { success, revoked, transient }
+
 class ApiService {
   ApiService._();
 
@@ -127,12 +135,32 @@ class ApiService {
     }
   }
 
+  /// Global hook fired whenever any endpoint returns HTTP 402 with
+  /// `data.code == 'subscription_inactive'`. Wired to the paywall in
+  /// main.dart. The request itself is never retried.
+  static void Function(Map<String, dynamic> body)? onSubscriptionInactive;
+
+  static bool _isSubscriptionInactiveBody(Map<String, dynamic> decoded) {
+    final d = decoded['data'];
+    return d is Map && d['code'] == 'subscription_inactive';
+  }
+
+  /// True when [body] is a 402 subscription-inactive envelope — lets callers
+  /// skip generic error UI when the paywall is already handling it.
+  static bool isSubscriptionInactive(Map<String, dynamic> body) =>
+      body['_subscriptionInactive'] == true ||
+      (body['_statusCode'] == 402 && _isSubscriptionInactiveBody(body));
+
   static Map<String, dynamic> _decode(http.Response r) {
     if (r.body.isEmpty) return {'_statusCode': r.statusCode};
     try {
       final decoded = jsonDecode(r.body);
       if (decoded is Map<String, dynamic>) {
         decoded['_statusCode'] = r.statusCode;
+        if (r.statusCode == 402 && _isSubscriptionInactiveBody(decoded)) {
+          decoded['_subscriptionInactive'] = true;
+          onSubscriptionInactive?.call(decoded);
+        }
         return decoded;
       }
       if (decoded is List) {
@@ -277,14 +305,16 @@ class ApiService {
             .get(Uri.parse('$_base$path'), headers: h)
             .timeout(_timeout);
         if (r.statusCode == 401) {
-          if (await refreshToken()) {
+          final outcome = await refreshSession();
+          if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .get(Uri.parse('$_base$path'), headers: h)
                 .timeout(_timeout);
-          } else {
+          } else if (outcome == _RefreshOutcome.revoked) {
             await clearTokens();
           }
+          // transient: keep the saved session; surface the 401 to the caller
         }
         return r;
       });
@@ -297,13 +327,14 @@ class ApiService {
             .post(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
         if (r.statusCode == 401) {
-          if (await refreshToken()) {
+          final outcome = await refreshSession();
+          if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .post(Uri.parse('$_base$path'),
                     headers: h, body: jsonEncode(body))
                 .timeout(_timeout);
-          } else {
+          } else if (outcome == _RefreshOutcome.revoked) {
             await clearTokens();
           }
         }
@@ -318,13 +349,14 @@ class ApiService {
             .patch(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
         if (r.statusCode == 401) {
-          if (await refreshToken()) {
+          final outcome = await refreshSession();
+          if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .patch(Uri.parse('$_base$path'),
                     headers: h, body: jsonEncode(body))
                 .timeout(_timeout);
-          } else {
+          } else if (outcome == _RefreshOutcome.revoked) {
             await clearTokens();
           }
         }
@@ -338,12 +370,13 @@ class ApiService {
             .delete(Uri.parse('$_base$path'), headers: h)
             .timeout(_timeout);
         if (r.statusCode == 401) {
-          if (await refreshToken()) {
+          final outcome = await refreshSession();
+          if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .delete(Uri.parse('$_base$path'), headers: h)
                 .timeout(_timeout);
-          } else {
+          } else if (outcome == _RefreshOutcome.revoked) {
             await clearTokens();
           }
         }
@@ -414,19 +447,22 @@ class ApiService {
   // call — SimpleJWT rotates the refresh token, so a second call with the
   // just-rotated-out token would fail and clearTokens() would log the user
   // out even though their session was perfectly valid.
-  static Future<bool>? _refreshInFlight;
+  static Future<_RefreshOutcome>? _refreshInFlight;
 
-  static Future<bool> refreshToken() {
+  static Future<bool> refreshToken() async =>
+      await refreshSession() == _RefreshOutcome.success;
+
+  static Future<_RefreshOutcome> refreshSession() {
     final inFlight = _refreshInFlight;
     if (inFlight != null) return inFlight;
-    final f = _doRefreshToken();
+    final f = _doRefreshSession();
     _refreshInFlight = f;
     return f.whenComplete(() => _refreshInFlight = null);
   }
 
-  static Future<bool> _doRefreshToken() async {
+  static Future<_RefreshOutcome> _doRefreshSession() async {
     final refresh = await getRefreshToken();
-    if (refresh == null) return false;
+    if (refresh == null) return _RefreshOutcome.revoked;
     try {
       final r = await http
           .post(
@@ -445,14 +481,24 @@ class ApiService {
         if (newRefresh is String && newRefresh.isNotEmpty) {
           await _storage.write(key: _kRefresh, value: newRefresh);
         }
-        return true;
+        return _RefreshOutcome.success;
       }
-    } catch (_) {}
-    return false;
+      if (r.statusCode >= 400 && r.statusCode < 500) {
+        return _RefreshOutcome.revoked;
+      }
+      return _RefreshOutcome.transient;
+    } catch (_) {
+      return _RefreshOutcome.transient;
+    }
   }
 
   /// POST /auth/logout/ {refresh} — blacklists the refresh token server-side,
   /// then clears local tokens even if the network call fails.
+  ///
+  /// Also disassociates this device from the account on the server (best
+  /// effort): unsubscribes the push endpoint while the token is still valid.
+  /// Local scheduled notifications are cancelled by the caller via
+  /// ReminderService — ApiService has no plugin dependency.
   static Future<void> logout() async {
     try {
       final refresh = await getRefreshToken();
@@ -467,6 +513,12 @@ class ApiService {
                 body: jsonEncode({'refresh': refresh}))
             .timeout(const Duration(seconds: 15));
       }
+    } catch (_) {}
+    // Best-effort push unsubscribe while credentials are still valid —
+    // removes this device's endpoint from the signed-out account only.
+    // Other devices keep their own subscriptions.
+    try {
+      await unsubscribePush();
     } catch (_) {}
     await clearTokens();
   }
@@ -696,9 +748,8 @@ class ApiService {
 
   /// POST /rppg/session
   ///
-  /// `meanTemp` / `meanEda` are optional because a phone camera cannot
-  /// measure skin temperature or electrodermal activity — sending invented
-  /// values made those metrics look random on the dashboard.
+  /// `meanTemp` / `meanEda` are not camera-measurable; the endpoint requires
+  /// numbers, so nulls fall back to conservative resting defaults.
   static Future<Map<String, dynamic>> logRppgSession({
     required double rmssd,
     double? meanTemp,
@@ -707,12 +758,15 @@ class ApiService {
     required String sessionType,
     String? sessionQuality,
   }) async {
+    // mean_temp/mean_eda are required numbers server-side; a phone camera
+    // cannot measure them, so fall back to the conservative resting defaults
+    // the capture screen already uses rather than failing validation.
     final body = <String, dynamic>{
       'rmssd': rmssd,
       'session_type': sessionType,
+      'mean_temp': meanTemp ?? 33.5,
+      'mean_eda': meanEda ?? 0.5,
     };
-    if (meanTemp != null) body['mean_temp'] = meanTemp;
-    if (meanEda != null) body['mean_eda'] = meanEda;
     if (asi != null) body['asi'] = asi;
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
     final r = await _authedPost('/rppg/session', body);
@@ -1281,15 +1335,13 @@ class ApiService {
       _decode(await _authedPost('/subscriptions/start-trial/', {}));
 
   /// POST /subscriptions/initiate/ — starts a Paystack payment for a plan.
-  /// [billingCycle] is 'monthly' or 'annual'.
+  /// Contract: { "plan": "basic"|"premium", "callback_url": "<deep link>" }.
   static Future<Map<String, dynamic>> initiatePayment({
     required String plan,
-    required String billingCycle,
     String? callbackUrl,
   }) async =>
       _decode(await _authedPost('/subscriptions/initiate/', {
         'plan': plan,
-        'billing_cycle': billingCycle,
         if (callbackUrl != null && callbackUrl.isNotEmpty)
           'callback_url': callbackUrl,
       }));
@@ -1378,6 +1430,61 @@ class ApiService {
       {String type = 'referral'}) async {
     final r = await _authedPost('/reports/generate/', {'type': type});
     debugPrint('>>> generateReport: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  // ── LAB RESULTS (/direct/) ────────────────────────────────────────────────
+
+  /// GET /direct/lab-results/ — up to 100 recent saved records.
+  static Future<Map<String, dynamic>> getLabResults() async {
+    final r = await _authedGet('/direct/lab-results/');
+    debugPrint('>>> getLabResults: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// POST /direct/lab-results/ — save reviewed values. [values] keys must be
+  /// from the supported set (lh, fsh, amh, testosterone, dheas, glucose,
+  /// fasting_insulin, hba1c, tsh); [documentId] links an uploaded report.
+  static Future<Map<String, dynamic>> saveLabResults({
+    required Map<String, double> values,
+    String? resultDate,
+    String? documentId,
+  }) async {
+    final body = <String, dynamic>{'values': values};
+    if (resultDate != null && resultDate.isNotEmpty) {
+      body['result_date'] = resultDate;
+    }
+    if (documentId != null && documentId.isNotEmpty) {
+      body['document_id'] = documentId;
+    }
+    final r = await _authedPost('/direct/lab-results/', body);
+    debugPrint('>>> saveLabResults: ${r.statusCode} ${r.body}');
+    return _decode(r);
+  }
+
+  /// POST /direct/lab-documents/ — multipart upload (PDF/JPG/PNG, ≤10 MB).
+  /// Returns the document record incl. extracted_values for review.
+  static Future<Map<String, dynamic>> uploadLabDocument(
+      String filePath) async {
+    Future<http.Response> send() async {
+      final req = http.MultipartRequest(
+          'POST', Uri.parse('$_base/direct/lab-documents/'));
+      req.headers['Authorization'] = 'Bearer ${await getAccessToken()}';
+      req.files.add(await http.MultipartFile.fromPath('file', filePath));
+      final streamed = await req.send().timeout(_timeout);
+      return http.Response.fromStream(streamed);
+    }
+
+    var r = await send();
+    if (r.statusCode == 401) {
+      final outcome = await refreshSession();
+      if (outcome == _RefreshOutcome.success) {
+        r = await send();
+      } else if (outcome == _RefreshOutcome.revoked) {
+        await clearTokens();
+      }
+    }
+    debugPrint('>>> uploadLabDocument: ${r.statusCode}');
     return _decode(r);
   }
 

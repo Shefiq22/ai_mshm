@@ -70,6 +70,21 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
   int _chromaProbeFrames = 0;
   final List<int> _frameTimestamps = [];
 
+  // POS projection traces (Wang et al. 2017): each cell/ROI keeps the two
+  // chrominance projections; they are combined into pulse candidates at
+  // analysis time. The projection cancels illumination flicker and bulk
+  // motion far better than the single CHROM-lite trace above.
+  final List<List<double>> _posS1 =
+      List.generate(_gridCount, (_) => <double>[]);
+  final List<List<double>> _posS2 =
+      List.generate(_gridCount, (_) => <double>[]);
+  final List<double> _roiPos1 = [];
+  final List<double> _roiPos2 = [];
+
+  // Lighting level inside the ROI (EMA of mean luma). Drives the live
+  // "too dark / too bright" capture hint.
+  double _lumaEma = -1;
+
   int _facePresentFrames = 0;
   bool get _faceDetected => _facePresentFrames > 10;
 
@@ -320,9 +335,15 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
             ? mB
             : _cellEmaB[ci]! + k * (mB - _cellEmaB[ci]!);
         if (_cellEmaG[ci]! > 1 && _cellEmaR[ci]! > 1 && _cellEmaB[ci]! > 1) {
-          final cellPulse = (mG / _cellEmaG[ci]!) -
-              0.5 * (mR / _cellEmaR[ci]! + mB / _cellEmaB[ci]!);
-          if (capturing) _gridSignals[ci].add(cellPulse * 1000);
+          final cnr = mR / _cellEmaR[ci]!;
+          final cng = mG / _cellEmaG[ci]!;
+          final cnb = mB / _cellEmaB[ci]!;
+          final cellPulse = cng - 0.5 * (cnr + cnb);
+          if (capturing) {
+            _gridSignals[ci].add(cellPulse * 1000);
+            _posS1[ci].add(_posProject(cnr, cng, cnb, 0));
+            _posS2[ci].add(_posProject(cnr, cng, cnb, 1));
+          }
         }
       }
 
@@ -335,9 +356,23 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
       _emaR = _emaR == null ? meanR : _emaR! + k * (meanR - _emaR!);
       _emaG = _emaG == null ? meanGreen : _emaG! + k * (meanGreen - _emaG!);
       _emaB = _emaB == null ? meanB : _emaB! + k * (meanB - _emaB!);
-      final pulse = (_emaG! > 1 && _emaR! > 1 && _emaB! > 1)
-          ? (meanGreen / _emaG!) - 0.5 * (meanR / _emaR! + meanB / _emaB!)
-          : 0.0;
+      double pulse = 0.0;
+      if (_emaG! > 1 && _emaR! > 1 && _emaB! > 1) {
+        final cnr = meanR / _emaR!;
+        final cng = meanGreen / _emaG!;
+        final cnb = meanB / _emaB!;
+        pulse = cng - 0.5 * (cnr + cnb);
+        if (_phase == 'capturing') {
+          _roiPos1.add(_posProject(cnr, cng, cnb, 0));
+          _roiPos2.add(_posProject(cnr, cng, cnb, 1));
+        }
+      }
+
+      // Lighting level inside the ROI — feeds the live too-dark/too-bright
+      // hint so users fix conditions before the capture finishes.
+      final luma = (meanR + meanGreen + meanB) / 3;
+      _lumaEma =
+          _lumaEma < 0 ? luma : _lumaEma + 0.03 * (luma - _lumaEma);
 
       if (meanGreen > 70 && meanGreen < 190) {
         _facePresentFrames = (_facePresentFrames + 1).clamp(0, 60);
@@ -436,6 +471,14 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
       if (r - l < 0.12 || r - l > 0.85 || b - t < 0.15 || b - t > 0.98) {
         return;
       }
+      // Tighten onto forehead + cheeks: drop the bottom ~22% of the skin
+      // box (jaw/chin/beard carry the most motion noise and weakest pulse)
+      // and pull the sides in slightly to exclude ears/hair edges.
+      final boxH = b - t;
+      b = t + boxH * 0.78;
+      final boxW = r - l;
+      l += boxW * 0.06;
+      r -= boxW * 0.06;
       l = l.clamp(0.02, 0.6);
       r = r.clamp(0.4, 0.98);
       t = t.clamp(0.02, 0.6);
@@ -480,8 +523,13 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
     _emaR = _emaG = _emaB = null;
     for (var i = 0; i < _gridCount; i++) {
       _gridSignals[i].clear();
+      _posS1[i].clear();
+      _posS2[i].clear();
       _cellEmaR[i] = _cellEmaG[i] = _cellEmaB[i] = null;
     }
+    _roiPos1.clear();
+    _roiPos2.clear();
+    _lumaEma = -1;
     _frameTimestamps.clear();
     _qualitySamples.clear();
     _signalFrameCount = 0;
@@ -513,15 +561,11 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
   void _processSignal() async {
     await Future.microtask(() {});
     try {
-      // Pick the cleanest pulse trace: every grid cell plus the whole-ROI
-      // trace are analysed and the one with the best spectral concentration
-      // × kept-beat ratio wins.
+      // Pick the cleanest pulse trace: every grid cell (CHROM-lite + POS)
+      // plus the whole-ROI traces are analysed and the one with the best
+      // spectral concentration × kept-beat ratio wins.
       final fs = _estimateFps();
-      final candidates = <List<double>>[
-        for (final s in _gridSignals)
-          if (s.length >= 60) s,
-        if (_pulseSignal.length >= 60) _pulseSignal,
-      ];
+      final candidates = _candidateTraces();
       if (candidates.isEmpty) {
         _rmssd = 0;
         _sdnn = 0;
@@ -786,6 +830,67 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
 
   // ── DSP helpers ───────────────────────────────────────────────────────────
 
+  // POS projection (Wang et al. 2017): project temporally-normalised RGB
+  // onto the plane orthogonal to the skin-tone direction h=[0.55,0.70,0.35].
+  // The two rows below are the standard P matrix pre-orthogonalised against
+  // h, so illumination flicker and bulk motion (which live along h) are
+  // cancelled. Row 0 is the green–blue opponent channel, row 1 mixes all
+  // three; _posPulse combines them with the paper's α = σ(s1)/σ(s2) weight.
+  static const List<List<double>> _posP = [
+    [-0.2104, 0.7323, -1.1339],
+    [-1.9699, 1.0383, 1.0192],
+  ];
+
+  double _posProject(double r, double g, double b, int row) {
+    final p = _posP[row];
+    return p[0] * r + p[1] * g + p[2] * b;
+  }
+
+  /// Combines the two POS projections into one pulse trace.
+  List<double> _posPulse(List<double> s1, List<double> s2) {
+    final n = math.min(s1.length, s2.length);
+    if (n < 30) return const [];
+    double m1 = 0, m2 = 0;
+    for (var i = 0; i < n; i++) {
+      m1 += s1[i];
+      m2 += s2[i];
+    }
+    m1 /= n;
+    m2 /= n;
+    double v1 = 0, v2 = 0;
+    for (var i = 0; i < n; i++) {
+      final d1 = s1[i] - m1, d2 = s2[i] - m2;
+      v1 += d1 * d1;
+      v2 += d2 * d2;
+    }
+    final alpha = v2 > 1e-12 ? math.sqrt(v1 / v2) : 1.0;
+    return List.generate(n, (i) => s1[i] + alpha * s2[i]);
+  }
+
+  /// All pulse-trace candidates: per-cell CHROM-lite + POS traces and the
+  /// whole-ROI equivalents. Quality scoring and HRV processing keep
+  /// whichever candidate measures cleanest.
+  List<List<double>> _candidateTraces() {
+    final out = <List<double>>[];
+    for (var i = 0; i < _gridCount; i++) {
+      if (_gridSignals[i].length >= 60) out.add(_gridSignals[i]);
+      final pos = _posPulse(_posS1[i], _posS2[i]);
+      if (pos.length >= 60) out.add(pos);
+    }
+    if (_pulseSignal.length >= 60) out.add(_pulseSignal);
+    final posWhole = _posPulse(_roiPos1, _roiPos2);
+    if (posWhole.length >= 60) out.add(posWhole);
+    return out;
+  }
+
+  /// Live lighting hint from the ROI luma EMA; '' means conditions are fine.
+  String get _lightHint {
+    if (_lumaEma < 0) return '';
+    if (_lumaEma < 55) return 'Too dark — move toward a light';
+    if (_lumaEma > 205) return 'Too bright — reduce glare';
+    return '';
+  }
+
   double _estimateFps() {
     if (_frameTimestamps.length < 2) return 30.0;
     final elapsed = _frameTimestamps.last - _frameTimestamps.first;
@@ -1010,13 +1115,9 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
   double _estimateSignalQuality() {
     final fs = _estimateFps();
     double best = 0;
-    for (final sig in _gridSignals) {
+    for (final sig in _candidateTraces()) {
       if (sig.length < 90) continue;
       final q = _traceQuality(sig, fs);
-      if (q > best) best = q;
-    }
-    if (_pulseSignal.length >= 90) {
-      final q = _traceQuality(_pulseSignal, fs);
       if (q > best) best = q;
     }
     return best.clamp(0.0, 1.0);
@@ -1197,6 +1298,13 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
   // ── ready: camera live + face frame + Start button ────────────────────────
 
   Widget _buildReadyView() {
+    final lightHint = _lightHint;
+    final readyOk = _faceDetected && lightHint.isEmpty;
+    final instruction = !_faceDetected
+        ? 'Position your face in the frame, then tap Start.'
+        : lightHint.isNotEmpty
+            ? '$lightHint, then tap Start.'
+            : 'Great — face is in frame. Tap Start when ready.';
     return LayoutBuilder(builder: (context, constraints) {
       // Cap the preview so the controls below always get enough room on
       // short devices (the old fixed 3:4 preview caused a ~51px bottom
@@ -1279,27 +1387,27 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
 
                 const SizedBox(height: 16),
 
-                // instruction card — changes colour when face detected
+                // instruction card — changes colour when capture-ready
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                      color: (_faceDetected
+                      color: (readyOk
                               ? AppColors.riskLow
                               : AppColors.warningAmber)
                           .withOpacity(0.08),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                          color: (_faceDetected
+                          color: (readyOk
                                   ? AppColors.riskLow
                                   : AppColors.warningAmber)
                               .withOpacity(0.3))),
                   child: Row(children: [
                     Icon(
-                      _faceDetected
+                      readyOk
                           ? Icons.check_circle_outline
                           : Icons.info_outline,
-                      color: _faceDetected
+                      color: readyOk
                           ? AppColors.riskLow
                           : AppColors.warningAmber,
                       size: 18,
@@ -1307,12 +1415,10 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        _faceDetected
-                            ? 'Great — face is in frame. Tap Start when ready.'
-                            : 'Position your face in the frame, then tap Start.',
+                        instruction,
                         style: TextStyle(
                             fontSize: 13,
-                            color: _faceDetected
+                            color: readyOk
                                 ? AppColors.riskLow
                                 : AppColors.warningAmber,
                             fontWeight: FontWeight.w600),
@@ -1626,15 +1732,20 @@ class _RppgCaptureScreenState extends State<RppgCaptureScreen>
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                           color: AppColors.warningAmber.withOpacity(0.3))),
-                  child: const Row(children: [
-                    Icon(Icons.warning_amber_outlined,
+                  child: Row(children: [
+                    const Icon(Icons.warning_amber_outlined,
                         color: AppColors.warningAmber, size: 18),
-                    SizedBox(width: 10),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Stay still — keep face in frame. '
-                        'Avoid movement for accurate HRV.',
-                        style: TextStyle(
+                        _lightHint.isNotEmpty
+                            ? '${_lightHint}.'
+                            : !_faceDetected
+                                ? 'Face lost — reposition so your face '
+                                    'stays in frame.'
+                                : 'Stay still — keep face in frame. '
+                                    'Avoid movement for accurate HRV.',
+                        style: const TextStyle(
                             fontSize: 13,
                             color: AppColors.warningAmber,
                             fontWeight: FontWeight.w500),

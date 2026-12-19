@@ -232,10 +232,14 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen>
                 const SizedBox(height: 20),
                 Center(
                   child: GestureDetector(
+                    // Registration does not issue tokens, so the dashboard
+                    // would open with no session — every API call would 401.
+                    // Send the user to log in instead (the backend decides
+                    // whether unverified accounts may sign in).
                     onTap: () => Navigator.pushReplacementNamed(
-                        context, AppRoutes.dashboard),
+                        context, AppRoutes.login),
                     child: Text(
-                      'Skip for now — continue to the app',
+                      'Skip for now — go to sign in',
                       style: AppTextStyles.smallText
                           .copyWith(decoration: TextDecoration.underline),
                     ),
