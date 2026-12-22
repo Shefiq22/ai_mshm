@@ -638,9 +638,13 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
 
       String sid = existingSessionId ?? '';
       if (sid.isEmpty) {
+        // Use the server's canonical "today" (returned by /checkin/today/)
+        // rather than the device-local date: for timezones ahead of UTC the
+        // local date can be a day ahead of the server's, which would attach
+        // the session to a date the status endpoint never tracks.
         final res = await ApiService.startCheckinSession(
           period: 'morning',
-          checkinDate: DateTime.now().toIso8601String().substring(0, 10),
+          checkinDate: data['date'] as String?,
         );
         final d = (res['data'] as Map<String, dynamic>?) ?? res;
         // FIX: POST /checkin/session/start/ returns the session's id under
@@ -688,10 +692,23 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
         _loading = false;
       });
     } catch (_) {
-      setState(() {
-        _canOpen = _Window.isMorningOpen;
-        _loading = false;
-      });
+      // /checkin/today/ can fail while the backend cold-starts (common for
+      // the first request of the day, e.g. a 5 AM open). Try to open a
+      // session directly — omitting checkin_date lets the server use its
+      // own today — so the form isn't left unusable.
+      String sid = '';
+      try {
+        final res = await ApiService.startCheckinSession(period: 'morning');
+        final d = (res['data'] as Map<String, dynamic>?) ?? res;
+        sid = (d['id'] ?? d['session_id']) as String? ?? '';
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _sessionId = sid.isEmpty ? null : sid;
+          _canOpen = _Window.isMorningOpen && sid.isNotEmpty;
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -1312,9 +1329,10 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
 
       String sid = existingSessionId ?? '';
       if (sid.isEmpty) {
+        // Server's canonical "today" — see morning screen note.
         final res = await ApiService.startCheckinSession(
           period: 'evening',
-          checkinDate: DateTime.now().toIso8601String().substring(0, 10),
+          checkinDate: data['date'] as String?,
         );
         final d = (res['data'] as Map<String, dynamic>?) ?? res;
         // FIX: same bug as the morning screen — POST
@@ -1332,10 +1350,20 @@ class _EveningCheckinState extends State<EveningCheckinScreen> {
         _loading = false;
       });
     } catch (_) {
-      setState(() {
-        _canOpen = _Window.isEveningOpen;
-        _loading = false;
-      });
+      // Same cold-start fallback as the morning screen.
+      String sid = '';
+      try {
+        final res = await ApiService.startCheckinSession(period: 'evening');
+        final d = (res['data'] as Map<String, dynamic>?) ?? res;
+        sid = (d['id'] ?? d['session_id']) as String? ?? '';
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _sessionId = sid.isEmpty ? null : sid;
+          _canOpen = _Window.isEveningOpen && sid.isNotEmpty;
+          _loading = false;
+        });
+      }
     }
   }
 
