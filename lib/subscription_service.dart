@@ -59,6 +59,7 @@ class SubscriptionService extends ChangeNotifier {
 
   SubscriptionStatus? _status;
   bool _loading = false;
+  Future<SubscriptionStatus?>? _inFlight;
 
   SubscriptionStatus? get status => _status;
   bool get isLoading => _loading;
@@ -89,8 +90,18 @@ class SubscriptionService extends ChangeNotifier {
   }
 
   /// Fetches GET /subscriptions/status/ and updates the cache.
-  /// Keeps the previous cached value when the request fails.
-  Future<SubscriptionStatus?> refresh() async {
+  /// Keeps the previous cached value when the request fails. Concurrent
+  /// callers share the same in-flight request instead of getting the stale
+  /// cache back while the first refresh is still running.
+  Future<SubscriptionStatus?> refresh() {
+    final pending = _inFlight;
+    if (pending != null) return pending;
+    final future = _doRefresh().whenComplete(() => _inFlight = null);
+    _inFlight = future;
+    return future;
+  }
+
+  Future<SubscriptionStatus?> _doRefresh() async {
     if (_loading) return _status;
     _loading = true;
     notifyListeners();

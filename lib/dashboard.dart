@@ -87,6 +87,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   Map<String, dynamic>? _moodToday;
   String? _moodSeverity;
   double? _moodChronicStress;
+  double? _todayHrvRmssd;
 
   double? _latestRmssd;
   DateTime? _latestRmssdAt;
@@ -413,6 +414,12 @@ class _DashboardScreenState extends State<DashboardScreen>
         // Chronic Stress card falls back to todaySummary.mood_chronic_stress.
         _moodChronicStress = _numFrom(todayData?['mood_chronic_stress']) ??
             _numFrom(todayMood?['ChronicStress']);
+
+        // HRV card: todaySummary.hrv.rmssd is the server's quality-weighted
+        // average across all of today's rPPG sessions (legacy + v8) — same
+        // priority the web dashboard uses before falling back to rppg/checkin.
+        final hrvBlock = todayData?['hrv'];
+        _todayHrvRmssd = hrvBlock is Map ? _numFrom(hrvBlock['rmssd']) : null;
 
         _moodSeverity = null;
         if (ApiService.isSuccess(moodPredResult)) {
@@ -1268,6 +1275,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                         moodSeverity: _moodSeverity,
                         moodCheckValence: _moodCheckValence,
                         moodChronicStress: _moodChronicStress,
+                        todayHrvRmssd: _todayHrvRmssd,
                         latestRmssd: _latestRmssd,
                         latestRmssdAt: _latestRmssdAt,
                         isMale: _userSex == 'male',
@@ -2211,6 +2219,9 @@ class _DashboardScreenState extends State<DashboardScreen>
       section('Mood Analysis', Icons.psychology_alt_outlined,
           const Color(0xFF9C6ADE), _moodAnalysisSource(),
           scoreKey: 'risk_score', pending: 'Log mood for 3+ days'),
+      section('Lab Uploads', Icons.science_outlined,
+          const Color(0xFF0E8A6D), _ap('lab'),
+          scoreKey: 'risk_score'),
     ];
     final visible = children.where((w) => w is! SizedBox).toList();
 
@@ -2945,6 +2956,7 @@ class _TodaySummaryCard extends StatelessWidget {
   final String? moodSeverity;
   final double? moodCheckValence;
   final double? moodChronicStress;
+  final double? todayHrvRmssd;
   final double? latestRmssd;
   final DateTime? latestRmssdAt;
   final bool isMale;
@@ -2963,6 +2975,7 @@ class _TodaySummaryCard extends StatelessWidget {
     this.moodSeverity,
     this.moodCheckValence,
     this.moodChronicStress,
+    this.todayHrvRmssd,
     this.latestRmssd,
     this.latestRmssdAt,
     this.isMale = false,
@@ -3147,7 +3160,9 @@ class _TodaySummaryCard extends StatelessWidget {
         _numFrom(summary?['fatigue']) ??
         _numFrom(moodToday?['mental_fatigue']) ??
         _numFrom(moodToday?['mentalFatigue']);
-    final rmssd = hrvRmssdToday ?? latestRmssd;
+    // Priority mirrors web: quality-weighted hrv.rmssd → checkin/rppg
+    // fallback → latest session RMSSD.
+    final rmssd = todayHrvRmssd ?? hrvRmssdToday ?? latestRmssd;
 
     final hrvMetric = rmssd != null
         ? _MetricData(
@@ -3233,7 +3248,14 @@ class _TodaySummaryCard extends StatelessWidget {
       }
       return _MetricData.unavailable();
     }();
-    final depressionMetric = _healthConditionMetricFromMood('Depression');
+    // Depression follows the same chain as Chronic Stress: unified
+    // ensemble score first, mood-model prediction as fallback — matching
+    // the web dashboard's tile priority.
+    final depressionMetric = () {
+      final byComprehensive = _healthConditionMetricByKey('Depression');
+      if (byComprehensive.available) return byComprehensive;
+      return _healthConditionMetricFromMood('Depression');
+    }();
 
     final heartFailureMetric = _healthConditionMetricByKey('HeartFailure');
 

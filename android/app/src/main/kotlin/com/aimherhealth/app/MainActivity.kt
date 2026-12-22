@@ -1,4 +1,4 @@
-package com.example.ai_mshm
+package com.aimherhealth.app
 
 import android.content.Intent
 import android.os.Handler

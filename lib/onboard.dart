@@ -126,11 +126,24 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   final _stateCtrl = TextEditingController();
   final _lgaCtrl   = TextEditingController();
   List<Map<String, dynamic>> _phcList      = [];
+  List<Map<String, dynamic>> _stateOptions = [];
+  bool                       _loadingStates = false;
   bool                       _loadingPhc   = false;
   String?                    _phcError;
   String?                    _selectedPhcId;
   String?                    _selectedPhcName;
   String?                    _phcBlockedMsg;
+
+  // ── Step 7 (direct patients): emergency hospital picker ────────────────────
+  bool? _isDirect;                    // null = still loading /direct/status/
+  bool  _step7Loaded = false;
+  bool  _loadingHospitals = false;
+  String? _hospitalsError;
+  List<Map<String, dynamic>> _hospitals = [];
+  int   _hospitalsTotal = 0;
+  final _hospitalSearchCtrl = TextEditingController();
+  Timer? _hospitalSearchDebounce;
+  final List<Map<String, dynamic>> _selectedHospitals = [];
 
   // ── progress ──────────────────────────────────────────────────────────────
   double get _progress => _step >= 5 ? 1.0 : (_step + 1) / 5;
@@ -147,6 +160,56 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     _countAnim = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 500));
     _loadProfile();
+    _loadStates();
+    _loadDirectStatus();
+  }
+
+  /// Direct patients pick emergency hospitals (national directory) instead of
+  /// a PHC — same branch as web's Step7Route.
+  Future<void> _loadDirectStatus() async {
+    try {
+      final data = await ApiService.getDirectStatus();
+      if (mounted) setState(() => _isDirect = data['is_direct'] == true);
+    } catch (_) {
+      if (mounted) setState(() => _isDirect = false);
+    }
+  }
+
+  /// Canonical states + LGAs from GET /centers/lga/ — same source the web
+  /// onboarding dropdowns use, so values sent to /centers/phc/ always match.
+  Future<void> _loadStates() async {
+    setState(() => _loadingStates = true);
+    try {
+      final result = await ApiService.getLgaStates();
+      final data = result['data'];
+      List<Map<String, dynamic>> states = [];
+      if (data is Map && data['states'] is List) {
+        states = (data['states'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
+      if (mounted) setState(() => _stateOptions = states);
+    } catch (_) {
+      // Non-fatal — free-text fallback still lets users search by name.
+    } finally {
+      if (mounted) setState(() => _loadingStates = false);
+    }
+  }
+
+  /// LGAs belonging to the currently selected state (empty if none picked).
+  List<String> get _lgaOptions {
+    final stateName = _stateCtrl.text.trim();
+    if (stateName.isEmpty) return const [];
+    for (final s in _stateOptions) {
+      if ((s['state_name'] as String?)?.trim() == stateName) {
+        final lgas = s['lgas'] as List? ?? const [];
+        return lgas
+            .map((l) => (l as Map)['name']?.toString().trim() ?? '')
+            .where((n) => n.isNotEmpty)
+            .toList();
+      }
+    }
+    return const [];
   }
 
   @override
@@ -231,6 +294,8 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     _heightCtrl.dispose(); _weightCtrl.dispose();
     _cycleLengthCtrl.dispose(); _periodsPerYearCtrl.dispose();
     _stateCtrl.dispose(); _lgaCtrl.dispose();
+    _hospitalSearchCtrl.dispose();
+    _hospitalSearchDebounce?.cancel();
     _captureTimer?.cancel(); _countdownTimer?.cancel();
     _cam?.stopImageStream(); _cam?.dispose();
     _pulseCtrl.dispose(); _countAnim.dispose();
@@ -714,6 +779,20 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   }
 
   Future<bool> _saveStep7() async {
+    // Direct patients: step 7 = emergency hospital picks (PUT replaces the
+    // selection server-side; /direct/complete/ requires ≥1 pick).
+    if (_isDirect == true) {
+      if (_selectedHospitals.isEmpty) {
+        setState(() => _errorMsg =
+            'Please select at least one emergency hospital.');
+        return false;
+      }
+      final ids = _selectedHospitals
+          .map((h) => (h['id'] as num).toInt())
+          .toList();
+      final result = await ApiService.updateEmergencyHospitals(ids);
+      return _handleResult(result);
+    }
     final state = _stateCtrl.text.trim();
     final lga = _lgaCtrl.text.trim();
     // Previously this returned early whenever no PHC was tapped — which also
@@ -738,7 +817,9 @@ class _OnboardingFlowState extends State<OnboardingFlow>
   }
 
   Future<void> _complete() async {
-    final result = await ApiService.completeOnboarding();
+    final result = _isDirect == true
+        ? await ApiService.completeDirectOnboarding()
+        : await ApiService.completeOnboarding();
     if (ApiService.isSuccess(result) && mounted) {
       Navigator.pushReplacementNamed(context, AppRoutes.dashboard);
     } else {
@@ -792,6 +873,201 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     } finally {
       if (mounted) setState(() => _loadingPhc = false);
     }
+  }
+
+  void _clearPhcResults() {
+    _phcList = [];
+    _selectedPhcId = null;
+    _selectedPhcName = null;
+    _phcError = null;
+    _phcBlockedMsg = null;
+  }
+
+  InputDecoration _dropdownDecoration() => InputDecoration(
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: AppColors.inputBorder)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: AppColors.inputBorder)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: AppColors.primary, width: 1.5)),
+      );
+
+  /// Canonical state dropdown — writes to _stateCtrl, clears _lgaCtrl, then
+  /// invokes [onChanged] so each step-7 variant can reset its own results.
+  Widget _stateDropdown({required void Function() onChanged}) =>
+      Builder(builder: (_) {
+        final current = _stateCtrl.text.trim();
+        final names = _stateOptions
+            .map((s) => (s['state_name'] as String?)?.trim() ?? '')
+            .where((n) => n.isNotEmpty)
+            .toList();
+        // Keep a previously-saved non-canonical value selectable.
+        if (current.isNotEmpty && !names.contains(current)) {
+          names.insert(0, current);
+        }
+        return DropdownButtonFormField<String>(
+          isExpanded: true,
+          value: current.isEmpty ? null : current,
+          hint: Text(_loadingStates ? 'Loading states…' : 'Select your state',
+              style: TextStyle(fontSize: 14, color: AppColors.textHint)),
+          decoration: _dropdownDecoration(),
+          items: names
+              .map((n) => DropdownMenuItem(
+                  value: n,
+                  child: Text(n,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14))))
+              .toList(),
+          onChanged: _loadingStates
+              ? null
+              : (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _stateCtrl.text = v;
+                    _lgaCtrl.clear();
+                    onChanged();
+                  });
+                },
+        );
+      });
+
+  /// LGA dropdown scoped to the selected state — writes to _lgaCtrl.
+  Widget _lgaDropdown({required void Function() onChanged}) =>
+      Builder(builder: (_) {
+        final current = _lgaCtrl.text.trim();
+        final options = _lgaOptions;
+        final items = <String>['', ...options];
+        if (current.isNotEmpty && !options.contains(current)) {
+          items.insert(1, current);
+        }
+        final hasState = _stateCtrl.text.trim().isNotEmpty;
+        return DropdownButtonFormField<String>(
+          isExpanded: true,
+          value: hasState ? current : null,
+          hint: Text(
+              hasState ? 'All LGAs in ${_stateCtrl.text.trim()}' : 'Select a state first',
+              style: TextStyle(fontSize: 14, color: AppColors.textHint)),
+          decoration: _dropdownDecoration(),
+          items: items
+              .map((n) => DropdownMenuItem(
+                  value: n,
+                  child: Text(
+                      n.isEmpty
+                          ? 'All LGAs in ${_stateCtrl.text.trim()}'
+                          : n,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14))))
+              .toList(),
+          onChanged: hasState
+              ? (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _lgaCtrl.text = v;
+                    onChanged();
+                  });
+                }
+              : null,
+        );
+      });
+
+  // ── Step 7 (direct): emergency hospitals ──────────────────────────────────
+
+  /// Runs once when the hospital picker is first shown: restores existing
+  /// picks, then loads the first page of the directory.
+  void _onEnterHospitalStep() {
+    _step7Loaded = true;
+    _restoreHospitalPicks();
+    _fetchHospitals();
+  }
+
+  Future<void> _restoreHospitalPicks() async {
+    try {
+      final picks = await ApiService.getEmergencyHospitals();
+      if (!mounted || picks.isEmpty) return;
+      setState(() {
+        _selectedHospitals
+          ..clear()
+          ..addAll(picks.map((p) {
+            final h = p['hospital'];
+            if (h is Map) {
+              return Map<String, dynamic>.from(h);
+            }
+            return {
+              'id': p['hospital_id'],
+              'name': p['hospital_name'],
+              'level': p['hospital_level'],
+              'state_name': p['hospital_state'],
+              'lga_name': p['hospital_lga'],
+            };
+          }).where((h) => h['id'] != null));
+      });
+    } catch (_) {}
+  }
+
+  void _onHospitalLocationChanged() {
+    _hospitals = [];
+    _hospitalsTotal = 0;
+    _hospitalsError = null;
+    _fetchHospitals();
+  }
+
+  void _onHospitalSearchChanged(String value) {
+    _hospitalSearchDebounce?.cancel();
+    _hospitalSearchDebounce = Timer(const Duration(milliseconds: 400), () {
+      _hospitals = [];
+      _fetchHospitals();
+    });
+  }
+
+  Future<void> _fetchHospitals() async {
+    if (_isDirect != true) return;
+    setState(() {
+      _loadingHospitals = true;
+      _hospitalsError = null;
+    });
+    try {
+      final res = await ApiService.listDirectHospitals(
+        stateName: _stateCtrl.text.trim(),
+        lgaName: _lgaCtrl.text.trim(),
+        search: _hospitalSearchCtrl.text.trim(),
+        page: 1,
+        pageSize: 30,
+      );
+      if (!mounted) return;
+      setState(() {
+        _hospitals = (res['results'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _hospitalsTotal = (res['count'] as num?)?.toInt() ?? _hospitals.length;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hospitalsError =
+            'Could not load hospitals. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingHospitals = false);
+    }
+  }
+
+  bool _isHospitalSelected(Map<String, dynamic> h) => _selectedHospitals
+      .any((s) => s['id'] == h['id']);
+
+  void _toggleHospital(Map<String, dynamic> h) {
+    setState(() {
+      if (_isHospitalSelected(h)) {
+        _selectedHospitals.removeWhere((s) => s['id'] == h['id']);
+      } else if (_selectedHospitals.length < 3) {
+        _selectedHospitals.add(h);
+      } else {
+        _errorMsg = 'You can select a maximum of 3 emergency hospitals.';
+      }
+    });
   }
 
   // ── build ─────────────────────────────────────────────────────────────────
@@ -1543,7 +1819,18 @@ class _OnboardingFlowState extends State<OnboardingFlow>
       case 2: return _buildSkinChanges();
       case 3: return _buildMenstrualHistory();
       case 4: return _buildWearableSetup();
-      case 6: return _buildPhcRegistration();
+      case 6:
+        if (_isDirect == null) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (_isDirect == true) {
+          if (!_step7Loaded) {
+            WidgetsBinding.instance.addPostFrameCallback(
+                (_) => _onEnterHospitalStep());
+          }
+          return _buildHospitalPicker();
+        }
+        return _buildPhcRegistration();
       default: return const SizedBox();
     }
   }
@@ -1903,20 +2190,11 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           const SizedBox(height: 24),
           Text('State', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
-          TextField(controller: _stateCtrl, style: AppTextStyles.inputText,
-              textInputAction: TextInputAction.next,
-              decoration: InputDecoration(hintText: 'e.g. Lagos',
-                  prefixIcon: Icon(Icons.location_on_outlined,
-                      color: AppColors.textHint, size: 20))),
+          _stateDropdown(onChanged: _clearPhcResults),
           const SizedBox(height: 16),
           Text('LGA (optional)', style: AppTextStyles.inputLabel),
           const SizedBox(height: 8),
-          TextField(controller: _lgaCtrl, style: AppTextStyles.inputText,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _fetchPhcs(),
-              decoration: InputDecoration(hintText: 'e.g. Surulere',
-                  prefixIcon: Icon(Icons.place_outlined,
-                      color: AppColors.textHint, size: 20))),
+          _lgaDropdown(onChanged: _clearPhcResults),
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
@@ -2054,6 +2332,268 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           )),
           const SizedBox(height: 16),
         ]),
+      );
+
+  // ── Step 7 (direct patients): emergency hospital picker ────────────────────
+
+  Widget _buildHospitalPicker() => SingleChildScrollView(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _buildStepHeader(icon: Icons.local_hospital_outlined,
+              title: 'Emergency Hospitals',
+              subtitle: 'Pick up to 3 — used if your risk becomes critical'),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+                color: AppColors.warningAmber.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: AppColors.warningAmber.withOpacity(0.3))),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Icon(Icons.warning_amber_outlined, size: 16,
+                  color: AppColors.warningAmber),
+              const SizedBox(width: 8),
+              Expanded(child: Text(
+                'In a life-threatening emergency, call 112 or go to the '
+                'nearest hospital. These picks help us route you quickly '
+                'if your risk becomes critical.',
+                style: TextStyle(fontSize: 12, color: AppColors.textMedium,
+                    height: 1.5),
+              )),
+            ]),
+          ),
+          const SizedBox(height: 20),
+
+          // Location filters
+          Text('State', style: AppTextStyles.inputLabel),
+          const SizedBox(height: 8),
+          _stateDropdown(onChanged: _onHospitalLocationChanged),
+          const SizedBox(height: 16),
+          Text('LGA (optional)', style: AppTextStyles.inputLabel),
+          const SizedBox(height: 8),
+          _lgaDropdown(onChanged: _onHospitalLocationChanged),
+          const SizedBox(height: 16),
+
+          // Search
+          TextField(
+            controller: _hospitalSearchCtrl,
+            style: AppTextStyles.inputText,
+            onChanged: _onHospitalSearchChanged,
+            decoration: InputDecoration(
+              hintText: 'Search hospital name…',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              suffixIcon: _hospitalSearchCtrl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        _hospitalSearchCtrl.clear();
+                        _onHospitalSearchChanged('');
+                        setState(() {});
+                      }),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text('${_selectedHospitals.length}/3 selected',
+              style: AppTextStyles.smallText),
+
+          // Selected chips
+          if (_selectedHospitals.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final h in _selectedHospitals)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                          color: AppColors.primary.withOpacity(0.3))),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Flexible(
+                      child: Text(h['name']?.toString() ?? '',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12, color: AppColors.primary)),
+                    ),
+                    const SizedBox(width: 4),
+                    GestureDetector(
+                      onTap: () =>
+                          setState(() => _selectedHospitals.remove(h)),
+                      child: const Icon(Icons.close, size: 14,
+                          color: AppColors.primary),
+                    ),
+                  ]),
+                ),
+            ]),
+          ],
+          const SizedBox(height: 16),
+
+          // Results
+          if (_loadingHospitals)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_hospitalsError != null)
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                  color: AppColors.riskHigh.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: AppColors.riskHigh.withOpacity(0.2))),
+              child: Row(children: [
+                const Icon(Icons.error_outline, size: 16,
+                    color: AppColors.riskHigh),
+                const SizedBox(width: 8),
+                Expanded(child: Text(_hospitalsError!,
+                    style: const TextStyle(fontSize: 13,
+                        color: AppColors.riskHigh))),
+                TextButton(
+                    onPressed: _fetchHospitals,
+                    child: const Text('Retry')),
+              ]),
+            )
+          else if (_hospitals.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: Text(
+                _stateCtrl.text.trim().isEmpty
+                    ? 'Select a state to browse hospitals.'
+                    : 'No hospitals found. Try a different state, LGA or search.',
+                style: AppTextStyles.smallText,
+                textAlign: TextAlign.center,
+              )),
+            )
+          else
+            ..._hospitals.map(_hospitalCard),
+
+          if (!_loadingHospitals &&
+              _hospitals.length < _hospitalsTotal) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton(
+                onPressed: () async {
+                  // Page through by loading the next page and appending.
+                  final nextPage =
+                      (_hospitals.length ~/ 30) + 1;
+                  final res = await ApiService.listDirectHospitals(
+                    stateName: _stateCtrl.text.trim(),
+                    lgaName: _lgaCtrl.text.trim(),
+                    search: _hospitalSearchCtrl.text.trim(),
+                    page: nextPage,
+                    pageSize: 30,
+                  );
+                  if (!mounted) return;
+                  setState(() {
+                    final seen =
+                        _hospitals.map((h) => h['id']).toSet();
+                    _hospitals.addAll((res['results'] as List)
+                        .map((e) =>
+                            Map<String, dynamic>.from(e as Map))
+                        .where((h) => !seen.contains(h['id'])));
+                    _hospitalsTotal =
+                        (res['count'] as num?)?.toInt() ??
+                            _hospitalsTotal;
+                  });
+                },
+                child: const Text('Load more'),
+              ),
+            ),
+          ],
+
+          _buildErrorBanner(),
+          const SizedBox(height: 28),
+          _buildNavButtons(),
+          const SizedBox(height: 16),
+        ]),
+      );
+
+  Widget _hospitalCard(Map<String, dynamic> h) {
+    final selected = _isHospitalSelected(h);
+    final name = h['name']?.toString() ?? 'Unknown';
+    final level = h['level']?.toString() ?? '';
+    final ownership = h['ownership']?.toString() ?? '';
+    final lga = h['lga_name']?.toString() ?? '';
+    final stateName = h['state_name']?.toString() ?? '';
+    final hasEmergency = h['has_emergency'] == true;
+    final is24h = h['is_24h'] == true;
+    final full = _selectedHospitals.length >= 3 && !selected;
+
+    return GestureDetector(
+      onTap: full ? null : () => _toggleHospital(h),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: selected
+                ? AppColors.primary.withOpacity(0.06)
+                : AppColors.surfaceLight,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: selected ? AppColors.primary : AppColors.cardBorder,
+                width: selected ? 1.5 : 1)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(
+            width: 22, height: 22,
+            margin: const EdgeInsets.only(top: 1),
+            decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: selected ? AppColors.primary : Colors.transparent,
+                border: Border.all(
+                    color: selected
+                        ? AppColors.primary
+                        : AppColors.cardBorder,
+                    width: 1.5)),
+            child: selected
+                ? const Icon(Icons.check, size: 14, color: Colors.white)
+                : null,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+              Text(name,
+                  style: AppTextStyles.smallText.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textDark)),
+              if (lga.isNotEmpty || stateName.isNotEmpty)
+                Text('$lga${lga.isNotEmpty && stateName.isNotEmpty ? ', ' : ''}$stateName',
+                    style: AppTextStyles.smallText.copyWith(
+                        fontSize: 11, color: AppColors.textLight)),
+              const SizedBox(height: 4),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                if (level.isNotEmpty)
+                  _hospitalTag(level),
+                if (ownership.isNotEmpty)
+                  _hospitalTag(ownership),
+                if (hasEmergency)
+                  _hospitalTag('Emergency',
+                      color: AppColors.riskLow),
+                if (is24h)
+                  _hospitalTag('24h', color: AppColors.primary),
+              ]),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _hospitalTag(String label, {Color? color}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+            color: (color ?? AppColors.textLight).withOpacity(0.12),
+            borderRadius: BorderRadius.circular(8)),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: color ?? AppColors.textMedium)),
       );
 }
 

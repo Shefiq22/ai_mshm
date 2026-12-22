@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,7 +7,6 @@ import 'app_colors.dart';
 import 'app_textstyles.dart';
 import 'routes.dart';
 import 'api_service.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 // ─── Metabolic Hypogonadism Risk Score Screen ─────────────────────────────────
 class RiskScoreScreen extends StatefulWidget {
@@ -824,6 +824,28 @@ class _RiskScoreState extends State<RiskScoreScreen>
                   child: const Text('Full Breakdown',
                       style: AppTextStyles.buttonText))),
         ]),
+        if (const {'moderate', 'high', 'critical'}
+            .contains(_riskTier.toLowerCase())) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => ClinicalReferralScreen(
+                              riskScore: _riskScore,
+                              riskTier: _riskTier))),
+                  icon: const Icon(Icons.medical_services_outlined,
+                      size: 18, color: AppColors.primary),
+                  label: const Text('Refer to a Specialist',
+                      style: AppTextStyles.linkText),
+                  style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      side: const BorderSide(color: AppColors.primary),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12))))),
+        ],
         const SizedBox(height: 24),
       ]),
     );
@@ -1595,7 +1617,8 @@ class TriageNoLabsScreen extends StatelessWidget {
           SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                  onPressed: () {},
+                  onPressed: () =>
+                      Navigator.pushNamed(context, AppRoutes.labUpload),
                   style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       padding: const EdgeInsets.symmetric(vertical: 14),
@@ -1630,9 +1653,17 @@ class _ReferralMainScreen extends StatefulWidget {
 }
 
 class _ReferralMainScreenState extends State<_ReferralMainScreen> {
-  Map<String, dynamic>? _referral;
+  Map<String, dynamic> _labs = {};
+  String? _labsDate;
+  Map<String, dynamic>? _agg;
+  String? _userSex;
+  String _patientName = '';
+  String _patientId = '';
+  int? _patientAge;
+  String _state = '';
+  String _lga = '';
+  List<Map<String, dynamic>> _centers = [];
   bool _loading = true;
-  bool _sending = false;
 
   @override
   void initState() {
@@ -1642,69 +1673,284 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
 
   Future<void> _load() async {
     try {
-      final res = await ApiService.getPcosReferral();
+      final results = await Future.wait([
+        ApiService.getLabResults(),
+        ApiService.getMenstrualHistory(),
+        ApiService.getMe(),
+        ApiService.getOnboardingProfile(),
+      ]);
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        if (ApiService.isSuccess(res)) {
-          _referral = (res['data'] as Map<String, dynamic>?) ?? res;
+
+      Map<String, dynamic> labs = {};
+      String? labsDate;
+      final labsRes = results[0];
+      if (ApiService.isSuccess(labsRes)) {
+        final d = labsRes['data'];
+        if (d is List && d.isNotEmpty && d.first is Map) {
+          final first = Map<String, dynamic>.from(d.first as Map);
+          final vals = first['values'];
+          if (vals is Map) {
+            labs = vals.map((k, v) =>
+                MapEntry(k.toString(), (v as num?)?.toDouble()));
+          }
+          labsDate = first['result_date']?.toString();
         }
+      }
+
+      Map<String, dynamic>? agg;
+      final menRes = results[1];
+      if (ApiService.isSuccess(menRes)) {
+        final d = menRes['data'];
+        if (d is Map && d['aggregates'] is Map) {
+          agg = Map<String, dynamic>.from(d['aggregates'] as Map);
+        }
+      }
+
+      String name = '', patientId = '', state = '', lga = '';
+      String? sex;
+      int? age;
+      final meRes = results[2];
+      if (ApiService.isSuccess(meRes)) {
+        final d =
+            (meRes['data'] as Map?)?.cast<String, dynamic>() ??
+                <String, dynamic>{};
+        name = (d['full_name'] as String?) ?? '';
+        patientId = (d['unique_id'] as String?) ?? '';
+        state = (d['state_name'] as String?) ?? '';
+        lga = (d['lga_name'] as String?) ?? '';
+        sex = d['gender'] as String?;
+      }
+      final profRes = results[3];
+      if (ApiService.isSuccess(profRes)) {
+        final d =
+            (profRes['data'] as Map?)?.cast<String, dynamic>() ??
+                <String, dynamic>{};
+        if (name.isEmpty) name = (d['full_name'] as String?) ?? '';
+        age = (d['age'] as num?)?.toInt();
+        sex ??= d['gender'] as String?;
+        if (state.isEmpty) state = (d['state'] as String?) ?? '';
+        if (lga.isEmpty) lga = (d['lga'] as String?) ?? '';
+      }
+
+      setState(() {
+        _labs = labs;
+        _labsDate = labsDate;
+        _agg = agg;
+        _userSex = sex;
+        _patientName = name;
+        _patientId = patientId;
+        _patientAge = age;
+        _state = state;
+        _lga = lga;
+        _loading = false;
       });
+
+      if (state.isNotEmpty) unawaited(_loadCenters(state));
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _generateReport() async {
-    setState(() => _sending = true);
+  Future<void> _loadCenters(String state) async {
     try {
-      final res = await ApiService.generateReport(type: 'referral');
-      if (!mounted) return;
-      final data = res['data'];
-      final payload = data is Map<String, dynamic> ? data : <String, dynamic>{};
-      final url = (payload['url'] ??
-              payload['download_url'] ??
-              payload['file_url'] ??
-              payload['report_url'])
-          ?.toString();
-      final msg = ApiService.isSuccess(res)
-          ? (res['message']?.toString() ??
-              (url != null && url.isNotEmpty
-                  ? 'Report ready.'
-                  : 'Report request submitted.'))
-          : (res['message']?.toString() ?? 'Could not generate report.');
-      if (url != null && url.isNotEmpty) {
-        final uri = Uri.tryParse(url);
-        if (uri != null) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-        }
-      }
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(msg)));
-    } catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Network error.')));
-    } finally {
-      if (mounted) setState(() => _sending = false);
+      final res = await ApiService.getPhcList(state: state, lga: _lga);
+      if (!mounted || !ApiService.isSuccess(res)) return;
+      final d = res['data'];
+      if (d is! List) return;
+      setState(() {
+        _centers = d
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .take(3)
+            .toList();
+      });
+    } catch (_) {}
+  }
+
+  // ── Derived lab values ──────────────────────────────────────────────────
+  double? _lab(String key) => _labs[key];
+
+  double? get _lhFshRatio {
+    final lh = _lab('lh'), fsh = _lab('fsh');
+    if (lh == null || fsh == null || fsh == 0) return null;
+    return lh / fsh;
+  }
+
+  double? get _homaIr {
+    final g = _lab('glucose'), i = _lab('fasting_insulin');
+    if (g == null || i == null) return null;
+    return (g * i) / 405;
+  }
+
+  String _fmt(double? v, String unit, [int digits = 1]) =>
+      v == null ? '—' : '${v.toStringAsFixed(digits)} $unit';
+
+  /// (badge, color) for a value against an app reference range.
+  (String, Color) _rangeBadge(double? v, double low, double high,
+      {double? veryHigh}) {
+    if (v == null) return ('—', AppColors.textMedium);
+    if (v < low) return ('low', AppColors.riskHigh);
+    if (veryHigh != null && v > veryHigh) return ('very high', AppColors.riskCritical);
+    if (v > high) return ('high', AppColors.riskHigh);
+    return ('in range', AppColors.riskLow);
+  }
+
+  /// Clinical-finding cells built only from data the patient actually has.
+  List<(String, String, String, Color)> get _findingCells {
+    final out = <(String, String, String, Color)>[];
+
+    final lhFsh = _lhFshRatio;
+    if (lhFsh != null) {
+      out.add((
+        'LH/FSH Ratio',
+        lhFsh.toStringAsFixed(2),
+        lhFsh > 2 ? 'elevated' : 'normal',
+        lhFsh > 2 ? AppColors.riskHigh : AppColors.riskLow,
+      ));
     }
+    final ft = _lab('testosterone');
+    if (ft != null) {
+      final b = _rangeBadge(ft, 0.1, 6.4);
+      out.add(('Free Testosterone', _fmt(ft, 'pg/mL'), b.$1, b.$2));
+    }
+    final amh = _lab('amh');
+    if (amh != null) {
+      final b = _rangeBadge(amh, 1.0, 3.5);
+      out.add(('AMH', _fmt(amh, 'ng/mL'), b.$1, b.$2));
+    }
+    final dheas = _lab('dheas');
+    if (dheas != null) {
+      final b = _rangeBadge(dheas, 35, 430, veryHigh: 700);
+      out.add(('DHEAS', _fmt(dheas, 'µg/dL', 0), b.$1, b.$2));
+    }
+    final lh = _lab('lh');
+    if (lh != null) {
+      final b = _rangeBadge(lh, 2, 15);
+      out.add(('LH', _fmt(lh, 'IU/L', 0), b.$1, b.$2));
+    }
+    final fsh = _lab('fsh');
+    if (fsh != null) {
+      final b = _rangeBadge(fsh, 3, 10, veryHigh: 25);
+      out.add(('FSH', _fmt(fsh, 'IU/L', 0), b.$1, b.$2));
+    }
+    final glu = _lab('glucose');
+    if (glu != null) {
+      final b = glu < 70
+          ? ('low', AppColors.riskHigh)
+          : glu >= 126
+              ? ('diabetes range', AppColors.riskCritical)
+              : glu >= 100
+                  ? ('prediabetes', AppColors.warningAmber)
+                  : ('in range', AppColors.riskLow);
+      out.add(('Fasting Glucose', _fmt(glu, 'mg/dL', 0), b.$1, b.$2));
+    }
+    final homa = _homaIr;
+    if (homa != null) {
+      out.add((
+        'HOMA-IR',
+        homa.toStringAsFixed(1),
+        homa > 2.5
+            ? 'elevated'
+            : homa >= 1.9
+                ? 'borderline'
+                : 'normal',
+        homa > 2.5 ? AppColors.riskHigh : AppColors.riskLow,
+      ));
+    }
+    final tsh = _lab('tsh');
+    if (tsh != null) {
+      final b = _rangeBadge(tsh, 0.4, 4.0, veryHigh: 10);
+      out.add(('TSH', _fmt(tsh, 'mIU/L'), b.$1, b.$2));
+    }
+
+    final loc = (_agg?['mean_cycle_len'] as num?)?.toDouble();
+    if (loc != null) {
+      final irregular = loc > 35 || loc < 21;
+      out.add((
+        'Avg cycle length',
+        '${loc.toStringAsFixed(0)} days',
+        irregular ? 'irregular' : 'regular',
+        irregular ? AppColors.warningAmber : AppColors.riskLow,
+      ));
+    }
+    final clv = (_agg?['CLV'] as num?)?.toDouble();
+    if (clv != null) {
+      out.add((
+        'Cycle variability',
+        '±${clv.toStringAsFixed(1)}',
+        clv > 5 ? 'high' : 'stable',
+        clv > 5 ? AppColors.riskHigh : AppColors.riskLow,
+      ));
+    }
+    final anov = (_agg?['anovulatory_rate'] as num?)?.toDouble();
+    if (anov != null) {
+      out.add((
+        'Anovulatory cycles',
+        '${(anov * 100).toStringAsFixed(0)}%',
+        anov > 0.2 ? 'elevated' : 'low',
+        anov > 0.2 ? AppColors.riskHigh : AppColors.riskLow,
+      ));
+    }
+    final ncyc = (_agg?['n_cycles'] as num?)?.toInt();
+    if (ncyc != null) {
+      out.add(('Cycles logged', '$ncyc', '—', AppColors.textMedium));
+    }
+
+    return out.take(6).toList();
   }
 
   String get riskTier => widget.riskTier;
   double get riskScore => widget.riskScore;
 
-  static const _evaluations = [
+  static const _evalFemale = [
     'Complete hormone panel (FSH, LH, testosterone, DHEA-S)',
     'Pelvic ultrasound to assess ovarian morphology',
     'Fasting glucose and insulin levels',
     'Lipid profile assessment',
   ];
 
+  static const _evalMale = [
+    'Hormone panel (total & free testosterone, LH, FSH, DHEA-S)',
+    'Metabolic labs (glucose, insulin, HbA1c, lipids)',
+    'Blood pressure and BMI assessment',
+    'Discussion of symptoms and fertility goals',
+  ];
+
+  List<String> get _evaluations =>
+      _userSex == 'male' ? _evalMale : _evalFemale;
+
+  String get _referralText {
+    final b = StringBuffer()
+      ..writeln('AIMHER Health — Clinical Referral Summary')
+      ..writeln('Generated: ${DateTime.now().toIso8601String().substring(0, 10)}')
+      ..writeln();
+    if (_patientName.isNotEmpty) b.writeln('Patient: $_patientName');
+    if (_patientAge != null) b.writeln('Age: $_patientAge years');
+    if (_patientId.isNotEmpty) b.writeln('ID: $_patientId');
+    b.writeln(
+        'Risk: ${widget.riskTier} (${widget.riskScore.toStringAsFixed(2)}/1.00)');
+    if (_labsDate != null) b.writeln('Labs dated: $_labsDate');
+    b.writeln();
+    for (final c in _findingCells) {
+      b.writeln('- ${c.$1}: ${c.$2} (${c.$3})');
+    }
+    b.writeln();
+    b.writeln(
+        'This summary is generated by AIMHER Health and is not a diagnosis. '
+        'Please discuss these findings with your healthcare provider.');
+    return b.toString();
+  }
+
+  Future<void> _copyReferral() async {
+    await Clipboard.setData(ClipboardData(text: _referralText));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Referral summary copied to clipboard.')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final backendNote = _referral?['recommendation']?.toString() ??
-        _referral?['message']?.toString();
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -1725,17 +1971,6 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (_loading) const LinearProgressIndicator(minHeight: 2),
-          if (backendNote != null && backendNote.isNotEmpty) ...[
-            Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                  color: AppColors.primary.withOpacity(0.06),
-                  borderRadius: BorderRadius.circular(10)),
-              child: Text(backendNote,
-                  style: TextStyle(fontSize: 13, color: AppColors.textDark)),
-            ),
-          ],
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1827,7 +2062,9 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
                       color: AppColors.background,
                       borderRadius: BorderRadius.circular(10)),
                   child: Text(
-                      'Elevated androgen levels and irregular cycles suggest PMOS requiring specialist evaluation',
+                      _userSex == 'male'
+                          ? 'Hormonal and metabolic markers from your latest check-ins may warrant specialist evaluation.'
+                          : 'Cycle and hormonal markers from your latest check-ins may warrant specialist evaluation.',
                       style: AppTextStyles.cardSubtitle
                           .copyWith(color: AppColors.textDark, fontSize: 13))),
             ]),
@@ -1835,63 +2072,49 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
           const SizedBox(height: 20),
           const _CRSectionLabel('KEY CLINICAL FINDINGS'),
           const SizedBox(height: 10),
-          Container(
-            decoration: BoxDecoration(
-                color: AppColors.surfaceWhite,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.cardBorder)),
-            child: const Column(children: [
-              Row(children: [
-                Expanded(
-                    child: _FindingCell(
-                        label: 'LH/FSH Ratio',
-                        value: '2.8',
-                        badge: 'elevated',
-                        badgeColor: AppColors.riskHigh,
-                        hasBorderRight: true,
-                        hasBorderBottom: true)),
-                Expanded(
-                    child: _FindingCell(
-                        label: 'Free Testosterone',
-                        value: '48 pg/mL',
-                        badge: 'elevated',
-                        badgeColor: AppColors.riskHigh,
-                        hasBorderBottom: true)),
+          if (_findingCells.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                  color: AppColors.surfaceWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.cardBorder)),
+              child: Text(
+                  'No clinical findings yet — add lab results and log cycles '
+                  'to populate this section.',
+                  style: AppTextStyles.cardSubtitle),
+            )
+          else
+            Container(
+              decoration: BoxDecoration(
+                  color: AppColors.surfaceWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.cardBorder)),
+              child: Column(children: [
+                for (var r = 0; r < (_findingCells.length + 1) ~/ 2; r++)
+                  Row(children: [
+                    Expanded(
+                        child: _FindingCell(
+                            label: _findingCells[r * 2].$1,
+                            value: _findingCells[r * 2].$2,
+                            badge: _findingCells[r * 2].$3,
+                            badgeColor: _findingCells[r * 2].$4,
+                            hasBorderRight: r * 2 + 1 < _findingCells.length,
+                            hasBorderBottom:
+                                r * 2 + 2 < _findingCells.length)),
+                    if (r * 2 + 1 < _findingCells.length)
+                      Expanded(
+                          child: _FindingCell(
+                              label: _findingCells[r * 2 + 1].$1,
+                              value: _findingCells[r * 2 + 1].$2,
+                              badge: _findingCells[r * 2 + 1].$3,
+                              badgeColor: _findingCells[r * 2 + 1].$4,
+                              hasBorderBottom:
+                                  r * 2 + 2 < _findingCells.length)),
+                  ]),
               ]),
-              Row(children: [
-                Expanded(
-                    child: _FindingCell(
-                        label: 'LengthofCycle',
-                        value: '45+ days',
-                        badge: 'irregular',
-                        badgeColor: AppColors.warningAmber,
-                        hasBorderRight: true,
-                        hasBorderBottom: true)),
-                Expanded(
-                    child: _FindingCell(
-                        label: 'CycleWithPeakorNot',
-                        value: 'No peak',
-                        badge: 'anovulatory',
-                        badgeColor: AppColors.riskHigh,
-                        hasBorderBottom: true)),
-              ]),
-              Row(children: [
-                Expanded(
-                    child: _FindingCell(
-                        label: 'CLV (variability)',
-                        value: '±8.2 days',
-                        badge: 'high',
-                        badgeColor: AppColors.riskHigh,
-                        hasBorderRight: true)),
-                Expanded(
-                    child: _FindingCell(
-                        label: 'mFG Score',
-                        value: '12',
-                        badge: 'elevated',
-                        badgeColor: AppColors.riskHigh)),
-              ]),
-            ]),
-          ),
+            ),
           const SizedBox(height: 20),
           const _CRSectionLabel('RECOMMENDED EVALUATIONS'),
           const SizedBox(height: 10),
@@ -1912,27 +2135,34 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
                     .toList()),
           ),
           const SizedBox(height: 20),
-          const _CRSectionLabel('NEARBY SPECIALISTS'),
+          const _CRSectionLabel('PARTNER HEALTH CENTRES'),
           const SizedBox(height: 10),
-          const _DoctorCard(
-            name: 'Dr. Sarah Chen, MD',
-            specialty: 'Reproductive Endocrinology',
-            clinic: 'Women\'s Health Specialists',
-            address: '123 Medical Center Dr, Suite 400',
-            nextAvail: 'Next available: March 15, 2024',
-            distance: '2.3 miles',
-            phone: '(555) 123-4567',
-          ),
-          const SizedBox(height: 10),
-          const _DoctorCard(
-            name: 'Dr. Michael Torres, MD',
-            specialty: 'OB/GYN, PMOS Specialist',
-            clinic: 'Metro Women\'s Care',
-            address: '456 Healthcare Blvd, Floor 2',
-            nextAvail: 'Next available: March 18, 2024',
-            distance: '4.1 miles',
-            phone: '(555) 987-6543',
-          ),
+          if (_centers.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                  color: AppColors.surfaceWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.cardBorder)),
+              child: Text(
+                  _state.isEmpty
+                      ? 'Set your state in your profile to see partner health centres.'
+                      : 'No partner health centres found for $_state yet.',
+                  style: AppTextStyles.cardSubtitle),
+            )
+          else
+            ..._centers.map((c) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _CenterCard(
+                    name: (c['name'] as String?) ?? 'Health Centre',
+                    lga: (c['lga'] as String?) ?? '',
+                    state: (c['state'] as String?) ?? _state,
+                  ),
+                )),
+          const SizedBox(height: 8),
+          Text('Contact a centre directly to book an appointment.',
+              style: AppTextStyles.smallText),
           const SizedBox(height: 20),
           Row(children: [
             Expanded(
@@ -1961,11 +2191,7 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: GestureDetector(
-                onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => _ClinicalSummaryPage(
-                            riskScore: riskScore, riskTier: riskTier))),
+                onTap: _copyReferral,
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   decoration: BoxDecoration(
@@ -1974,10 +2200,10 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
                   child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.download_outlined,
+                        Icon(Icons.copy_outlined,
                             size: 16, color: Colors.white),
                         SizedBox(width: 8),
-                        Text('Download PDF',
+                        Text('Copy Summary',
                             style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 14,
@@ -2025,11 +2251,21 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
   bool _riskOpen = true;
   bool _clinicalOpen = false;
   bool _referralOpen = false;
+  bool _loading = true;
   String? _userSex;
   String _patientName = '';
   String _patientId = '';
+  String? _dob;
   int? _patientAge;
-  Map<String, dynamic>? _latest;
+  Map<String, dynamic> _labs = {};
+  String? _labsDate;
+  Map<String, dynamic>? _agg;
+  Map<String, dynamic>? _labInterp;
+  List<FeatureDriver> _drivers = [];
+  double _score = 0;
+  String _tier = '';
+  int _completeness = 0;
+  String? _computedAt;
 
   static const _monthNames = [
     'January',
@@ -2056,7 +2292,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
   void initState() {
     super.initState();
     _loadSex();
-    _loadProfile();
+    _loadData();
   }
 
   Future<void> _loadSex() async {
@@ -2064,41 +2300,400 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
     if (mounted) setState(() => _userSex = sex);
   }
 
-  Future<void> _loadProfile() async {
+  List<FeatureDriver> _parseDrivers(dynamic raw) {
+    if (raw is! List || raw.isEmpty) return [];
+    final list = raw
+        .whereType<Map>()
+        .map((e) => FeatureDriver.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    list.sort((a, b) => b.shapValue.abs().compareTo(a.shapValue.abs()));
+    return list;
+  }
+
+  Future<void> _loadData() async {
     try {
-      final results = await Future.wait(
-          [ApiService.getMe(), ApiService.getLatestPrediction()]);
+      final results = await Future.wait([
+        ApiService.getMe(),
+        ApiService.getOnboardingProfile(),
+        ApiService.getComprehensivePrediction(),
+        ApiService.getLabResults(),
+        ApiService.getMenstrualHistory(),
+      ]);
       if (!mounted) return;
-      final res = results[0];
-      final pred = results[1];
-      if (ApiService.isSuccess(res)) {
-        final data = (res['data'] as Map<String, dynamic>?) ?? {};
-        final name = (data['full_name'] as String?) ?? '';
-        final id = (data['unique_id'] as String?) ?? '';
-        final age = (data['age'] as num?)?.toInt();
-        setState(() {
-          _patientName = name;
-          _patientId = id;
-          _patientAge = age;
-        });
+
+      String name = '', patientId = '';
+      String? sex;
+      int? age;
+      String? dob;
+      final meRes = results[0];
+      if (ApiService.isSuccess(meRes)) {
+        final d =
+            (meRes['data'] as Map?)?.cast<String, dynamic>() ??
+                <String, dynamic>{};
+        name = (d['full_name'] as String?) ?? '';
+        patientId = (d['unique_id'] as String?) ?? '';
+        sex = d['gender'] as String?;
       }
-      if (ApiService.isSuccess(pred)) {
-        final d = (pred['data'] as Map<String, dynamic>?) ?? pred;
-        setState(() => _latest = Map<String, dynamic>.from(d));
+      final profRes = results[1];
+      if (ApiService.isSuccess(profRes)) {
+        final d =
+            (profRes['data'] as Map?)?.cast<String, dynamic>() ??
+                <String, dynamic>{};
+        if (name.isEmpty) name = (d['full_name'] as String?) ?? '';
+        age = (d['age'] as num?)?.toInt();
+        dob = d['date_of_birth']?.toString();
+        sex ??= d['gender'] as String?;
       }
-    } catch (_) {}
+
+      Map<String, dynamic>? comp;
+      List<FeatureDriver> drivers = [];
+      double score = widget.riskScore;
+      String tier = widget.riskTier;
+      int completeness = 0;
+      String? computedAt;
+      final compRes = results[2];
+      if (ApiService.isSuccess(compRes)) {
+        final d = compRes['data'];
+        if (d is Map) {
+          comp = Map<String, dynamic>.from(d);
+          score = (d['final_risk_score'] as num?)?.toDouble() ??
+              (d['pcos_specific_score'] as num?)?.toDouble() ??
+              score;
+          tier = (d['risk_tier'] as String?) ?? tier;
+          completeness =
+              (d['data_completeness_pct'] as num?)?.toInt() ?? 0;
+          computedAt = (d['computed_at'] ?? d['created_at'])?.toString();
+          drivers = _parseDrivers(d['shap_drivers']);
+        }
+      }
+
+      Map<String, dynamic> labs = {};
+      String? labsDate;
+      Map<String, dynamic>? labInterp;
+      final labsRes = results[3];
+      if (ApiService.isSuccess(labsRes)) {
+        final d = labsRes['data'];
+        if (d is List && d.isNotEmpty && d.first is Map) {
+          final first = Map<String, dynamic>.from(d.first as Map);
+          final vals = first['values'];
+          if (vals is Map) {
+            labs = vals.map((k, v) =>
+                MapEntry(k.toString(), (v as num?)?.toDouble()));
+          }
+          labsDate = first['result_date']?.toString();
+          if (first['interpretation'] is Map) {
+            labInterp = Map<String, dynamic>.from(
+                first['interpretation'] as Map);
+          }
+        }
+      }
+
+      Map<String, dynamic>? agg;
+      final menRes = results[4];
+      if (ApiService.isSuccess(menRes)) {
+        final d = menRes['data'];
+        if (d is Map && d['aggregates'] is Map) {
+          agg = Map<String, dynamic>.from(d['aggregates'] as Map);
+        }
+      }
+
+      setState(() {
+        _patientName = name;
+        _patientId = patientId;
+        _patientAge = age;
+        _dob = dob;
+        _userSex ??= sex;
+        _drivers = drivers;
+        _score = score;
+        _tier = tier;
+        _completeness = completeness;
+        _computedAt = computedAt;
+        _labs = labs;
+        _labsDate = labsDate;
+        _agg = agg;
+        _labInterp = labInterp;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  // ── Lab / cycle helpers ─────────────────────────────────────────────────
+  double? _lab(String key) => _labs[key];
+
+  double? get _homaIr {
+    final g = _lab('glucose'), i = _lab('fasting_insulin');
+    if (g == null || i == null) return null;
+    return (g * i) / 405;
+  }
+
+  double? get _lhFsh {
+    final lh = _lab('lh'), fsh = _lab('fsh');
+    if (lh == null || fsh == null || fsh == 0) return null;
+    return lh / fsh;
+  }
+
+  /// (flag, isAbnormal) against the app's reference ranges.
+  (String?, bool) _flagFor(double? v, double low, double high) {
+    if (v == null) return (null, false);
+    if (v < low) return ('LOW', true);
+    if (v > high) return ('HIGH', true);
+    return (null, false);
+  }
+
+  String _labValue(double? v, String unit, [int digits = 1]) =>
+      v == null ? 'Not provided' : '${v.toStringAsFixed(digits)} $unit';
+
+  /// One (label, value, flag) triple per lab row cell.
+  (String, String, String?) _labCell(
+      String label, double? v, String unit, double lo, double hi,
+      [int digits = 1]) {
+    final f = _flagFor(v, lo, hi);
+    return (label, _labValue(v, unit, digits), f.$1);
+  }
+
+  /// Lays out lab cells two-per-row like the original static grid.
+  List<Widget> _labRows(List<(String, String, String?)> cells) {
+    final rows = <Widget>[];
+    for (var i = 0; i < cells.length; i += 2) {
+      final left = cells[i];
+      final right = i + 1 < cells.length ? cells[i + 1] : null;
+      rows.add(Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(children: [
+          Flexible(
+              child: _LabCell(
+                  label: left.$1, value: left.$2, flag: left.$3)),
+          const SizedBox(width: 10),
+          Flexible(
+              child: right != null
+                  ? _LabCell(
+                      label: right.$1, value: right.$2, flag: right.$3)
+                  : const SizedBox.shrink()),
+        ]),
+      ));
+    }
+    return rows;
+  }
+
+  List<Widget> _clinicalDataBody() {
+    final hormoneCells = <(String, String, String?)>[
+      _labCell('LH', _lab('lh'), 'IU/L', 2, 15, 0),
+      _labCell('FSH', _lab('fsh'), 'IU/L', 3, 10, 0),
+      _labCell('AMH', _lab('amh'), 'ng/mL', 1.0, 3.5),
+      _labCell('Free Testosterone', _lab('testosterone'), 'pg/mL', 0.1, 6.4),
+      _labCell('DHEAS', _lab('dheas'), 'µg/dL', 35, 430, 0),
+      _labCell('TSH', _lab('tsh'), 'mIU/L', 0.4, 4.0),
+    ];
+    final lhFsh = _lhFsh;
+    if (lhFsh != null) {
+      hormoneCells.insert(
+          0,
+          (
+            'LH/FSH Ratio',
+            lhFsh.toStringAsFixed(2),
+            lhFsh > 2 ? 'HIGH' : null,
+          ));
+    }
+
+    final metabolicCells = <(String, String, String?)>[
+      _labCell('Fasting Glucose', _lab('glucose'), 'mg/dL', 70, 99, 0),
+      _labCell('Fasting Insulin', _lab('fasting_insulin'), 'µIU/mL', 2, 25, 0),
+      (
+        'HOMA-IR',
+        _homaIr == null ? 'Not provided' : _homaIr!.toStringAsFixed(1),
+        _homaIr != null && _homaIr! > 2.5 ? 'HIGH' : null,
+      ),
+      _labCell('HbA1c', _lab('hba1c'), '%', 0, 5.7),
+    ];
+
+    final cycleCells = <(String, String, String?)>[];
+    double? num_(String k) => (_agg?[k] as num?)?.toDouble();
+    int? int_(String k) => (_agg?[k] as num?)?.toInt();
+    final loc = num_('mean_cycle_len');
+    if (loc != null) {
+      cycleCells.add((
+        'Avg cycle length',
+        '${loc.toStringAsFixed(0)} days',
+        loc > 35 || loc < 21 ? 'IRREGULAR' : null,
+      ));
+    }
+    final menses = num_('mean_menses_len');
+    if (menses != null) {
+      cycleCells.add(('Avg period length', '${menses.toStringAsFixed(0)} days', null));
+    }
+    final luteal = num_('mean_luteal');
+    if (luteal != null) {
+      cycleCells.add(('Avg luteal phase', '${luteal.toStringAsFixed(0)} days', null));
+    }
+    final clv = num_('CLV');
+    if (clv != null) {
+      cycleCells.add((
+        'Cycle variability (CLV)',
+        '±${clv.toStringAsFixed(1)}',
+        clv > 5 ? 'HIGH' : null,
+      ));
+    }
+    final anov = num_('anovulatory_rate');
+    if (anov != null) {
+      cycleCells.add((
+        'Anovulatory cycles',
+        '${(anov * 100).toStringAsFixed(0)}%',
+        anov > 0.2 ? 'ELEVATED' : null,
+      ));
+    }
+    final ncyc = int_('n_cycles');
+    if (ncyc != null) {
+      cycleCells.add(('Cycles logged', '$ncyc', null));
+    }
+
+    final alerts = (_labInterp?['critical_alerts'] as List?) ?? const [];
+    return [
+      for (final a in alerts)
+        if (a is Map)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+                color: AppColors.riskHigh.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: AppColors.riskHigh.withOpacity(0.3))),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.error_outline,
+                      size: 16, color: AppColors.riskHigh),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(a['message']?.toString() ?? '',
+                          style: const TextStyle(
+                              fontSize: 12, color: AppColors.riskHigh))),
+                ]),
+          ),
+      if (_labs.isNotEmpty) ...[
+        if (_labsDate != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text('Latest result: $_labsDate',
+                style: AppTextStyles.smallText),
+          ),
+        const _CRSectionLabel('HORMONES'),
+        const SizedBox(height: 10),
+        ..._labRows(hormoneCells),
+        const SizedBox(height: 6),
+        const _CRSectionLabel('METABOLIC'),
+        const SizedBox(height: 10),
+        ..._labRows(metabolicCells),
+      ],
+      if (_labs.isNotEmpty && cycleCells.isNotEmpty)
+        const SizedBox(height: 6),
+      if (cycleCells.isNotEmpty) ...[
+        const _CRSectionLabel('CYCLE VARIABLES'),
+        const SizedBox(height: 10),
+        ..._labRows(cycleCells),
+      ],
+    ];
+  }
+
+  Color _tierColor(String tier) {
+    switch (tier.toLowerCase()) {
+      case 'low':
+        return AppColors.riskLow;
+      case 'moderate':
+        return AppColors.warningAmber;
+      case 'high':
+        return AppColors.riskHigh;
+      case 'critical':
+        return AppColors.riskCritical;
+      default:
+        return AppColors.textMedium;
+    }
+  }
+
+  String get _reportDate {
+    final raw = _computedAt;
+    final parsed = raw != null ? DateTime.tryParse(raw) : null;
+    return _formatDate(parsed ?? DateTime.now());
+  }
+
+  String get _referralText {
+    final b = StringBuffer()
+      ..writeln('AIMHER Health Clinical Report')
+      ..writeln('Generated: $_reportDate')
+      ..writeln('ID: ${_patientId.isEmpty ? '—' : _patientId}')
+      ..writeln();
+    if (_patientName.isNotEmpty) b.writeln('Patient: $_patientName');
+    if (_dob != null && _dob!.isNotEmpty) {
+      b.writeln('DOB: ${_dob!.substring(0, _dob!.length >= 10 ? 10 : _dob!.length)}');
+    } else if (_patientAge != null) {
+      b.writeln('Age: $_patientAge years');
+    }
+    b.writeln(
+        'Risk: ${_tier.isEmpty ? widget.riskTier : _tier} '
+        '(${_score.toStringAsFixed(2)}/1.00)');
+    if (_labsDate != null) b.writeln('Labs dated: $_labsDate');
+    b.writeln();
+    if (_drivers.isNotEmpty) {
+      b.writeln('Top risk drivers:');
+      for (final d in _drivers.take(5)) {
+        b.writeln(
+            '- ${d.displayName}: ${formatDriverValue(d)} (${d.shapValue >= 0 ? '+' : ''}${d.shapValue.toStringAsFixed(2)})');
+      }
+      b.writeln();
+    }
+    final abnormal = <String>[];
+    void check(String label, double? v, double lo, double hi) {
+      final f = _flagFor(v, lo, hi);
+      if (f.$1 != null && v != null) abnormal.add('$label $v — ${f.$1}');
+    }
+
+    check('LH', _lab('lh'), 2, 15);
+    check('FSH', _lab('fsh'), 3, 10);
+    check('AMH', _lab('amh'), 1.0, 3.5);
+    check('Free testosterone', _lab('testosterone'), 0.1, 6.4);
+    check('DHEAS', _lab('dheas'), 35, 430);
+    check('Glucose', _lab('glucose'), 70, 99);
+    check('Insulin', _lab('fasting_insulin'), 2, 25);
+    check('HbA1c', _lab('hba1c'), 0, 5.7);
+    check('TSH', _lab('tsh'), 0.4, 4.0);
+    final homa = _homaIr;
+    if (homa != null && homa > 2.5) abnormal.add('HOMA-IR ${homa.toStringAsFixed(1)} — HIGH');
+    final lhFsh = _lhFsh;
+    if (lhFsh != null && lhFsh > 2) {
+      abnormal.add('LH/FSH ratio ${lhFsh.toStringAsFixed(2)} — elevated');
+    }
+    if (abnormal.isNotEmpty) {
+      b.writeln('Abnormal findings:');
+      for (final a in abnormal) {
+        b.writeln('- $a');
+      }
+      b.writeln();
+    }
+    b.writeln(
+        'This summary is generated by AIMHER Health and is not a diagnosis. '
+        'Please discuss these findings with your healthcare provider.');
+    return b.toString();
+  }
+
+  Future<void> _copySummary() async {
+    await Clipboard.setData(ClipboardData(text: _referralText));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Clinical summary copied to clipboard.')));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final latest = _latest;
-    final score = ((latest?['symptom_burden_score'] as num?)?.toDouble() ??
-        widget.riskScore);
-    final tier = (latest?['highest_risk'] is Map
-            ? ((latest?['highest_risk'] as Map)['severity']?.toString())
-            : null) ??
-        widget.riskTier;
-    final updated = latest?['created_at']?.toString();
+    if (_loading) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(
+            child: CircularProgressIndicator(color: AppColors.primary)),
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -2119,7 +2714,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: GestureDetector(
-              onTap: () {},
+              onTap: _copySummary,
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -2127,9 +2722,9 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                     color: AppColors.primary,
                     borderRadius: BorderRadius.circular(8)),
                 child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.download_outlined, size: 14, color: Colors.white),
+                  Icon(Icons.copy_outlined, size: 14, color: Colors.white),
                   SizedBox(width: 4),
-                  Text('PDF',
+                  Text('Copy',
                       style: TextStyle(
                           color: Colors.white,
                           fontSize: 13,
@@ -2166,7 +2761,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                     ])),
                 const SizedBox(width: 8),
                 Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Text('Generated: ${_formatDate(DateTime.now())}',
+                  Text('Generated: $_reportDate',
                       style: AppTextStyles.smallText),
                   const SizedBox(height: 2),
                   Text('ID: ${_patientId.isEmpty ? '—' : _patientId}',
@@ -2204,20 +2799,27 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                   Text('Current Risk Score', style: AppTextStyles.cardSubtitle),
                   const SizedBox(height: 4),
                   Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-                    Text(widget.riskScore.toStringAsFixed(2),
+                    Text(_score.toStringAsFixed(2) + ' / 1.00',
                         style: AppTextStyles.cardTitle.copyWith(fontSize: 32)),
                     const SizedBox(width: 10),
                     Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 3),
                         decoration: BoxDecoration(
-                            color: AppColors.riskHigh.withOpacity(0.12),
+                            color: _tierColor(
+                                    _tier.isEmpty ? widget.riskTier : _tier)
+                                .withOpacity(0.12),
                             borderRadius: BorderRadius.circular(20)),
-                        child: Text(widget.riskTier,
-                            style: const TextStyle(
+                        child: Text(
+                            (_tier.isEmpty ? widget.riskTier : _tier)
+                                .toUpperCase(),
+                            style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.riskHigh))),
+                                color: _tierColor(
+                                    _tier.isEmpty
+                                        ? widget.riskTier
+                                        : _tier)))),
                   ]),
                 ]),
                 if (widget.previousScore != null)
@@ -2230,7 +2832,7 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                       SizedBox(width: 4),
                       Text(
                           _formatDelta(
-                              widget.riskScore - widget.previousScore!),
+                              _score - widget.previousScore!),
                           style: const TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
@@ -2243,54 +2845,42 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                 Icon(Icons.shield_outlined,
                     size: 14, color: AppColors.textMedium),
                 SizedBox(width: 6),
-                Text('Model confidence: 89%',
-                    style: AppTextStyles.cardSubtitle),
+                Expanded(
+                    child: Text(
+                        'Data completeness: $_completeness%'
+                        '${_computedAt != null ? ' · updated ${_reportDate}' : ''}',
+                        style: AppTextStyles.cardSubtitle)),
               ]),
               const SizedBox(height: 16),
               const _CRSectionLabel('Risk Drivers (SHAP Analysis)'),
               const SizedBox(height: 12),
-              const _SummaryShapBar(
-                  label: 'LH/FSH Ratio',
-                  value: '2.8',
-                  shap: '+0.14',
-                  fill: 1.0,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'Fasting Insulin',
-                  value: '18 mIU/L',
-                  shap: '+0.11',
-                  fill: 0.78,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'CycleWithPeakorNot',
-                  value: 'No peak',
-                  shap: '+0.10',
-                  fill: 0.71,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'LengthofCycle',
-                  value: '45 days',
-                  shap: '+0.09',
-                  fill: 0.64,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'Ovarian Volume',
-                  value: '12.4 mL',
-                  shap: '+0.07',
-                  fill: 0.50,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'CLV',
-                  value: '±8.2 days',
-                  shap: '+0.04',
-                  fill: 0.29,
-                  color: AppColors.riskHigh),
-              const _SummaryShapBar(
-                  label: 'BMI',
-                  value: '22.8',
-                  shap: '-0.04',
-                  fill: 0.29,
-                  color: AppColors.riskLow),
+              if (_drivers.isEmpty)
+                Text(
+                    'No risk drivers available yet — complete more check-ins '
+                    'and add lab results to improve this analysis.',
+                    style: AppTextStyles.cardSubtitle)
+              else
+                Builder(builder: (_) {
+                  final maxAbs = _drivers
+                          .map((d) => d.shapValue.abs())
+                          .fold<double>(0, (a, b) => a > b ? a : b)
+                      .clamp(0.0001, double.infinity);
+                  return Column(
+                      children: _drivers.take(7).map((d) {
+                    final fill =
+                        (d.shapValue.abs() / maxAbs).clamp(0.05, 1.0);
+                    final color = d.increasesRisk
+                        ? AppColors.riskHigh
+                        : AppColors.riskLow;
+                    return _SummaryShapBar(
+                        label: d.displayName,
+                        value: formatDriverValue(d),
+                        shap:
+                            '${d.shapValue >= 0 ? '+' : ''}${d.shapValue.toStringAsFixed(2)}',
+                        fill: fill,
+                        color: color);
+                  }).toList());
+                }),
             ]),
           ),
           const SizedBox(height: 12),
@@ -2299,111 +2889,25 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
             title: 'Clinical Data',
             isOpen: _clinicalOpen,
             onToggle: () => setState(() => _clinicalOpen = !_clinicalOpen),
-            child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _CRSectionLabel('HORMONES'),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'LH', value: '14.2 mIU/mL', flag: 'HIGH')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(label: 'FSH', value: '5.1 mIU/mL')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'Total Testosterone',
-                            value: '68 ng/dL',
-                            flag: 'HIGH')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(
-                            label: 'Free Testosterone',
-                            value: '48 pg/mL',
-                            flag: 'HIGH')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(label: 'DHEA-S', value: '320 μg/dL')),
-                    Flexible(child: SizedBox.shrink()),
-                  ]),
-                  SizedBox(height: 16),
-                  _CRSectionLabel('METABOLIC'),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'Fasting Glucose', value: '98 mg/dL')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(
-                            label: 'Fasting Insulin',
-                            value: '18 mIU/L',
-                            flag: 'HIGH')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'HOMA-IR', value: '4.4', flag: 'HIGH')),
-                    SizedBox(width: 10),
-                    Flexible(child: _LabCell(label: 'HbA1c', value: '5.4%')),
-                  ]),
-                  SizedBox(height: 16),
-
-                  // ── CYCLE VARIABLES SECTION ────────────────────────────
-                  _CRSectionLabel('CYCLE VARIABLES'),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'LengthofCycle',
-                            value: '45 days',
-                            flag: 'HIGH')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child:
-                            _LabCell(label: 'LengthofMenses', value: '6 days')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'LengthofLutealPhase', value: '11 days')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(
-                            label: 'TotalDaysofFertility', value: '5 days')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'CycleWithPeakorNot',
-                            value: 'No peak',
-                            flag: 'ANOV')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(
-                            label: 'CLV (variability)',
-                            value: '±8.2 SD',
-                            flag: 'HIGH')),
-                  ]),
-                  SizedBox(height: 10),
-                  Row(children: [
-                    Flexible(
-                        child: _LabCell(
-                            label: 'TotalMensesScore', value: '2.4 / 3')),
-                    SizedBox(width: 10),
-                    Flexible(
-                        child: _LabCell(label: 'n_cycles', value: '4 logged')),
-                  ]),
-                ]),
+            child: _labs.isEmpty && _agg == null
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          'No clinical data yet. Add lab results and log '
+                          'cycles to populate this section.',
+                          style: AppTextStyles.cardSubtitle),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () =>
+                            Navigator.pushNamed(context, '/clinical/labs'),
+                        child: const Text('Add lab results'),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: _clinicalDataBody()),
           ),
           const SizedBox(height: 12),
           _CRExpandableSection(
@@ -2417,27 +2921,8 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
                   color: AppColors.surfaceLight,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: AppColors.cardBorder)),
-              child: Text(
-                'CLINICAL REFERRAL REQUEST\n\n'
-                'Patient: Sarah Johnson\nDOB: March 15, 1996\nMRN: PT-2024-0892\n\n'
-                'Referring Diagnosis: Suspected Polycystic Ovary Syndrome (PMOS)\n\n'
-                'Clinical Indication:\nPatient presents with irregular menstrual cycles '
-                '(LengthofCycle: 45+ days), anovulatory cycles '
-                '(CycleWithPeakorNot: No peak detected), clinical signs of '
-                'hyperandrogenism (mFG score: 12), and biochemical evidence of '
-                'elevated androgens.\n\n'
-                'Key Cycle Findings:\n'
-                '- LengthofCycle: 45+ days (oligomenorrhea)\n'
-                '- CycleWithPeakorNot: No peak (anovulatory_rate flagged)\n'
-                '- CLV (cycle variability): ±8.2 SD (threshold: <5)\n'
-                '- LengthofLutealPhase: 11 days\n'
-                '- TotalMensesScore: 2.4 / 3\n\n'
-                'Key Biochemical Findings:\n'
-                '- LH/FSH ratio: 2.8 (elevated)\n'
-                '- Free testosterone: 48 pg/mL (elevated)\n'
-                '- Evidence of insulin resistance (HOMA-IR: 4.4)\n'
-                '- Ovarian volume: 12.4 mL on imaging\n\n'
-                'Urgency: Within 2 weeks recommended.',
+              child: SelectableText(
+                _referralText,
                 style: TextStyle(
                     fontSize: 13,
                     height: 1.6,
@@ -2450,17 +2935,16 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
           Row(children: [
             Flexible(
                 child: _SummaryActionBtn(
-                    icon: Icons.download_outlined,
-                    label: 'Download',
-                    onTap: () {})),
+                    icon: Icons.copy_outlined,
+                    label: 'Copy',
+                    onTap: _copySummary)),
             const SizedBox(width: 10),
             Flexible(
                 child: _SummaryActionBtn(
-                    icon: Icons.share_outlined, label: 'Share', onTap: () {})),
-            const SizedBox(width: 10),
-            Flexible(
-                child: _SummaryActionBtn(
-                    icon: Icons.print_outlined, label: 'Print', onTap: () {})),
+                    icon: Icons.science_outlined,
+                    label: 'Add Labs',
+                    onTap: () => Navigator.pushNamed(
+                        context, '/clinical/labs'))),
           ]),
           const SizedBox(height: 24),
         ]),
@@ -2641,16 +3125,13 @@ class _EvalItem extends StatelessWidget {
       ]);
 }
 
-class _DoctorCard extends StatelessWidget {
-  final String name, specialty, clinic, address, nextAvail, distance, phone;
-  const _DoctorCard(
-      {required this.name,
-      required this.specialty,
-      required this.clinic,
-      required this.address,
-      required this.nextAvail,
-      required this.distance,
-      required this.phone});
+/// Real partner health centre card — populated from GET /centers/phc/.
+/// The public serializer only exposes name/code/state/lga, so no phone,
+/// address or booking affordance is shown (none exists in the data).
+class _CenterCard extends StatelessWidget {
+  final String name, lga, state;
+  const _CenterCard(
+      {required this.name, required this.lga, required this.state});
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(14),
@@ -2658,91 +3139,31 @@ class _DoctorCard extends StatelessWidget {
             color: AppColors.surfaceWhite,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: AppColors.cardBorder)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5F2),
-                    borderRadius: BorderRadius.circular(20)),
-                child: const Icon(Icons.person_outline,
-                    color: AppColors.primary, size: 22)),
-            const SizedBox(width: 10),
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(name,
-                      style: AppTextStyles.cardTitle.copyWith(fontSize: 15)),
-                  Text(specialty, style: AppTextStyles.cardSubtitle),
-                ])),
-            Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                    color: AppColors.primary.withOpacity(0.08),
-                    borderRadius: BorderRadius.circular(20)),
-                child: Text(distance,
-                    style: AppTextStyles.smallText.copyWith(
-                        color: AppColors.primary,
-                        fontWeight: FontWeight.w600))),
-          ]),
-          const SizedBox(height: 10),
-          _DoctorRow(icon: Icons.business_outlined, text: clinic),
-          const SizedBox(height: 4),
-          _DoctorRow(icon: Icons.location_on_outlined, text: address),
-          const SizedBox(height: 4),
-          _DoctorRow(icon: Icons.calendar_today_outlined, text: nextAvail),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(
-                child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(
-                        border: Border.all(color: AppColors.cardBorder),
-                        borderRadius: const BorderRadius.only(
-                            topLeft: Radius.circular(10),
-                            bottomLeft: Radius.circular(10))),
-                    child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.phone_outlined,
-                              size: 16, color: AppColors.textMedium),
-                          const SizedBox(width: 8),
-                          Text(phone, style: AppTextStyles.cardSubtitle),
-                        ]))),
-            Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: const BoxDecoration(
-                    color: AppColors.primary,
-                    borderRadius: BorderRadius.only(
-                        topRight: Radius.circular(10),
-                        bottomRight: Radius.circular(10))),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Text('Book',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14)),
-                  SizedBox(width: 4),
-                  Icon(Icons.open_in_new, color: Colors.white, size: 14),
-                ])),
-          ]),
+        child: Row(children: [
+          Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5F2),
+                  borderRadius: BorderRadius.circular(12)),
+              child: const Icon(Icons.local_hospital_outlined,
+                  color: AppColors.primary, size: 22)),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(name,
+                    style: AppTextStyles.cardTitle.copyWith(fontSize: 15)),
+                Text('Primary Health Centre',
+                    style: AppTextStyles.cardSubtitle),
+                if (lga.isNotEmpty || state.isNotEmpty)
+                  Text(
+                      [lga, state].where((s) => s.isNotEmpty).join(', '),
+                      style: AppTextStyles.smallText),
+              ])),
         ]),
       );
-}
-
-class _DoctorRow extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  const _DoctorRow({required this.icon, required this.text});
-  @override
-  Widget build(BuildContext context) => Row(children: [
-        Icon(icon, size: 14, color: AppColors.textMedium),
-        const SizedBox(width: 6),
-        Expanded(child: Text(text, style: AppTextStyles.cardSubtitle)),
-      ]);
 }
 
 class _SummaryShapBar extends StatelessWidget {

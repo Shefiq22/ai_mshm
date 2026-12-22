@@ -44,6 +44,21 @@ final GlobalKey<NavigatorState> appNavigatorKey =
 
 bool _paywallOpen = false;
 
+/// Once the user dismisses the 402 paywall ("Not now"), every further gated
+/// request would re-fire it — dialog spam. Suppress re-showing for the rest
+/// of the session; the flag resets when the subscription becomes active
+/// again (post-payment) or the session is cleared (logout).
+bool _paywallSuppressed = false;
+SubscriptionStatus? _lastSubStatus;
+
+void _onSubscriptionStatusChanged() {
+  final s = SubscriptionService.instance.status;
+  final becameActive = s != null && s.isActive && _lastSubStatus?.isActive != true;
+  final cleared = s == null && _lastSubStatus != null;
+  if (becameActive || cleared) _paywallSuppressed = false;
+  _lastSubStatus = s;
+}
+
 /// HTTP 402 `subscription_inactive` handler: the server now enforces
 /// subscriptions, so any gated endpoint can reject mid-session. Update the
 /// cached status (gates react immediately) and show the paywall once.
@@ -56,7 +71,7 @@ void _handleSubscriptionInactive(Map<String, dynamic> body) {
       SubscriptionService.instance
           .applyInactivePayload(Map<String, dynamic>.from(data));
     }
-    if (_paywallOpen) return;
+    if (_paywallOpen || _paywallSuppressed) return;
     final ctx = appNavigatorKey.currentContext;
     if (ctx == null) return;
     _paywallOpen = true;
@@ -65,13 +80,17 @@ void _handleSubscriptionInactive(Map<String, dynamic> body) {
       context: ctx,
       barrierDismissible: false,
       builder: (_) => SubscriptionPaywall(message: message),
-    ).whenComplete(() => _paywallOpen = false);
+    ).whenComplete(() {
+      _paywallOpen = false;
+      _paywallSuppressed = true;
+    });
   });
 }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   ApiService.onSubscriptionInactive = _handleSubscriptionInactive;
+  SubscriptionService.instance.addListener(_onSubscriptionStatusChanged);
   // Restore the saved theme before first frame so there's no light flash.
   final prefs = await SharedPreferences.getInstance();
   AppColors.setDarkMode(prefs.getBool('app_dark_mode') ?? false);
