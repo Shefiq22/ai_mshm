@@ -24,10 +24,10 @@ if (hasReleaseSigning) {
 }
 
 android {
-    namespace "com.aimherhealth.app"
+    namespace "com.example.ai_mshm"
     compileSdk 36
     defaultConfig {
-        applicationId "com.aimherhealth.app"
+        applicationId "com.example.ai_mshm"
         minSdkVersion 24
         targetSdk 36
         versionCode flutterVersionCode.toInteger()
