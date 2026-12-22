@@ -87,6 +87,32 @@ Future<DateTime?> _lastCompletedAt(String tool) async {
   return DateTime.tryParse(stored);
 }
 
+/// Merge server-side tool-log timestamps into the local cooldown prefs so
+/// a check-in done on web (or another device) starts the cooldown here too.
+/// Server tool names differ from local ones: 'affect' is stored locally as
+/// 'mood'. Newest timestamp wins — a local write is never clobbered.
+Future<void> _syncToolLogsFromServer() async {
+  try {
+    final res = await ApiService.getMoodToolLogs();
+    if (!ApiService.isSuccess(res)) return;
+    final tools = (res['data'] as Map?)?['tools'];
+    if (tools is! Map) return;
+    const mapping = {'affect': 'mood', 'focus': 'focus'};
+    final prefs = await SharedPreferences.getInstance();
+    for (final e in mapping.entries) {
+      final iso = tools[e.key];
+      if (iso is! String) continue;
+      final serverAt = DateTime.tryParse(iso);
+      if (serverAt == null) continue;
+      final key = 'last_completed_at_${e.value}';
+      final local = DateTime.tryParse(prefs.getString(key) ?? '');
+      if (local == null || serverAt.isAfter(local)) {
+        await prefs.setString(key, serverAt.toIso8601String());
+      }
+    }
+  } catch (_) {}
+}
+
 /// Persists the Mood Check's raw valence (1-9 scale) plus the exact
 /// submission timestamp, so the dashboard's Today's Summary "Mood" tile
 /// can read today's mood straight from the Daily Continuous Tools Mood
@@ -746,8 +772,11 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadAll() =>
-      Future.wait([_loadMoodCooldown(), _loadFocusCooldown()]);
+  Future<void> _loadAll() async {
+    // Sync server timestamps first so the cooldown reads below see them.
+    await _syncToolLogsFromServer();
+    await Future.wait([_loadMoodCooldown(), _loadFocusCooldown()]);
+  }
 
   Future<void> _loadMoodCooldown() async {
     setState(() => _loadingMood = true);

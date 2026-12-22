@@ -1208,6 +1208,11 @@ class ApiService {
     return _decode(r);
   }
 
+  /// GET /mood/tool-logs — last-submission timestamps per daily tool
+  /// (affect/focus/phq4/sleep) so cooldown timers sync across devices.
+  static Future<Map<String, dynamic>> getMoodToolLogs() async =>
+      _decode(await _authedGet('/mood/tool-logs'));
+
   /// GET /mood/predictions/latest
   static Future<Map<String, dynamic>> getLatestMoodPredictions() async =>
       _decode(await _authedGet('/mood/predictions/latest'));
