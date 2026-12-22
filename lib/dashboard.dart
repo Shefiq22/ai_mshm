@@ -2359,7 +2359,7 @@ class _DashboardScreenState extends State<DashboardScreen>
         done: _eveningStatus == 'complete',
         onTap: () => Navigator.pushNamed(context, AppRoutes.eveningCheckin),
       ),
-      if (_userSex != 'male')
+      if (_userSex?.toLowerCase() == 'female')
         row(
           icon: Icons.calendar_today_outlined,
           iconColor: const Color(0xFF9C27B0),
@@ -2506,7 +2506,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                 label: 'Home',
                 active: true,
                 onTap: () {}),
-            if (_userSex != 'male')
+            if (_userSex?.toLowerCase() == 'female')
               _NavItem(
                   icon: Icons.calendar_month_outlined,
                   label: 'Cycle',

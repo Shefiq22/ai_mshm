@@ -619,7 +619,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Navigator.pushNamed(context, AppRoutes.phcSettings),
                   ),
                   Divider(height: 1, color: AppColors.divider, indent: 60),
-                  if (_userSex != 'male')
+                  if (_userSex?.toLowerCase() == 'female')
                     _SettingsRow(
                       icon: Icons.calendar_today_outlined,
                       iconBg: const Color(0xFFF3E5F5),
@@ -628,7 +628,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       onTap: () =>
                           Navigator.pushNamed(context, AppRoutes.cycleCalendar),
                     ),
-                  if (_userSex != 'male')
+                  if (_userSex?.toLowerCase() == 'female')
                     Divider(height: 1, color: AppColors.divider, indent: 60),
                   _SettingsRow(
                     icon: Icons.science_outlined,
@@ -1259,7 +1259,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             label: 'Home',
             onTap: () => Navigator.pushNamedAndRemoveUntil(
                 context, AppRoutes.dashboard, (r) => false)),
-        if (_userSex != 'male')
+        if (_userSex?.toLowerCase() == 'female')
           _NavItem(
               icon: Icons.calendar_month_outlined,
               label: 'Cycle',
@@ -1572,7 +1572,7 @@ class _NotificationSettingsScreenState
                         _onChanged();
                       },
                     ),
-                    if (_userSex != 'male') ...[
+                    if (_userSex?.toLowerCase() == 'female') ...[
                       Divider(height: 1, color: AppColors.divider, indent: 60),
                       _ToggleRow(
                         icon: Icons.calendar_today_outlined,
