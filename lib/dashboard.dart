@@ -228,18 +228,30 @@ class _DashboardScreenState extends State<DashboardScreen>
     _loadSex();
     _loadTodayStatus();
     _loadUserProfile();
-    _loadComprehensivePrediction(revalidate: false);
-    _loadAllPredictions();
-    _loadTodaySummary();
     _loadSubscription();
-    _loadLatestRmssd();
-    _loadToolsCompletion();
+    _loadComprehensivePrediction(revalidate: false);
     _loadMoodCheckToday();
-    _loadPassiveSensing();
+    // Prediction breakdowns, rPPG history, tool completion and passive
+    // sensing are all below-the-fold sections whose loaders fan out to the
+    // Node ML service — stagger them so the critical cards paint first and
+    // the single-worker backend isn't hit with a ~15-request burst.
+    _loadDeferredSections();
     // Load notifications so the dashboard bell badge shows the unread count
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) NotificationsProvider.of(context).loadNotifications();
     });
+  }
+
+  Future<void> _loadDeferredSections() async {
+    await Future.delayed(const Duration(milliseconds: 800));
+    if (!mounted) return;
+    await Future.wait([
+      _loadTodaySummary(),
+      _loadAllPredictions(),
+      _loadLatestRmssd(),
+      _loadToolsCompletion(),
+      _loadPassiveSensing(),
+    ]);
   }
 
   Future<void> _loadSex() async {
@@ -328,20 +340,10 @@ class _DashboardScreenState extends State<DashboardScreen>
     try {
       // API guide §2.3/§8: GET /dashboard/today-summary/ is the single source
       // for the eight Today's Summary cards. The older per-endpoint calls are
-      // kept as fallbacks so the cards still populate if that endpoint is
-      // temporarily unavailable.
-      final results = await Future.wait([
-        ApiService.getDashboardTodaySummary(),
-        ApiService.getCheckinSummary(ApiService.todayIso),
-        ApiService.getMoodHistory(),
-        ApiService.getLatestMoodPredictions(),
-      ]);
+      // fallbacks — fetch them only for blocks the aggregate didn't return
+      // instead of paying for all of them on every load.
+      final todayResult = await ApiService.getDashboardTodaySummary();
       if (!mounted) return;
-
-      final todayResult = results[0];
-      final summaryResult = results[1];
-      final historyResult = results[2];
-      final moodPredResult = results[3];
 
       final todayData = ApiService.isSuccess(todayResult)
           ? (todayResult['data'] as Map<String, dynamic>?)
@@ -349,6 +351,22 @@ class _DashboardScreenState extends State<DashboardScreen>
       final todayCheckin = todayData?['checkin'];
       final todayMood = todayData?['mood'];
       final todayRppg = todayData?['rppg'];
+
+      final needCheckin = todayCheckin is! Map || todayCheckin.isEmpty;
+      final needMood = todayMood is! Map || todayMood.isEmpty;
+
+      final fallbackResults = await Future.wait([
+        needCheckin
+            ? ApiService.getCheckinSummary(ApiService.todayIso)
+            : Future.value(<String, dynamic>{}),
+        needMood ? ApiService.getMoodHistory() : Future.value(<String, dynamic>{}),
+        ApiService.getLatestMoodPredictions(),
+      ]);
+      if (!mounted) return;
+
+      final summaryResult = fallbackResults[0];
+      final historyResult = fallbackResults[1];
+      final moodPredResult = fallbackResults[2];
 
       setState(() {
         final checkin = (todayCheckin is Map && todayCheckin.isNotEmpty)

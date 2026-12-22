@@ -308,7 +308,22 @@ class ApiService {
 
   // ── authed HTTP wrappers ──────────────────────────────────────────────────
 
-  static Future<http.Response> _authedGet(String path) => _withRetry(() async {
+  // Concurrent identical GETs share one in-flight request. The dashboard
+  // fires several loaders at once that hit the same endpoints (e.g.
+  // /rppg-v8/sessions from both the RMSSD and Passive Sensing loaders), and
+  // each duplicate is another queued request on the single-worker backend.
+  static final Map<String, Future<http.Response>> _getInFlight = {};
+
+  static Future<http.Response> _authedGet(String path) {
+    final inFlight = _getInFlight[path];
+    if (inFlight != null) return inFlight;
+    final f = _authedGetOnce(path);
+    _getInFlight[path] = f;
+    return f.whenComplete(() => _getInFlight.remove(path));
+  }
+
+  static Future<http.Response> _authedGetOnce(String path) =>
+      _withRetry(() async {
         var h = await _authHeaders();
         var r = await http
             .get(Uri.parse('$_base$path'), headers: h)
@@ -885,8 +900,11 @@ class ApiService {
   /// response for the Passive Sensing screen.
   static Future<Map<String, dynamic>> getPassiveSensingSummary() async {
     try {
-      final sessionsRes = await getRppgV8Sessions();
-      final predictRes = await predictRppgV8();
+      // Sessions and predict are independent — run them together instead of
+      // paying two serial round-trips through the proxy.
+      final pair = await Future.wait([getRppgV8Sessions(), predictRppgV8()]);
+      final sessionsRes = pair[0];
+      final predictRes = pair[1];
 
       // GET /rppg-v8/sessions returns data as either a List directly,
       // or a Map with a "sessions" key (like the legacy endpoint).
