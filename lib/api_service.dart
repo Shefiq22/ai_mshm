@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show WebSocket;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -145,11 +146,13 @@ class ApiService {
     return d is Map && d['code'] == 'subscription_inactive';
   }
 
-  /// True when [body] is a 402 subscription-inactive envelope — lets callers
-  /// skip generic error UI when the paywall is already handling it.
-  static bool isSubscriptionInactive(Map<String, dynamic> body) =>
-      body['_subscriptionInactive'] == true ||
-      (body['_statusCode'] == 402 && _isSubscriptionInactiveBody(body));
+  /// True when a decoded response body is a 402 subscription_inactive
+  /// envelope (tagged `_subscriptionInactive` or matching `data.code`).
+  static bool isSubscriptionInactive(Map<String, dynamic> body) {
+    if ((body['_statusCode'] as int? ?? 0) != 402) return false;
+    return body['_subscriptionInactive'] == true ||
+        _isSubscriptionInactiveBody(body);
+  }
 
   static Map<String, dynamic> _decode(http.Response r) {
     if (r.body.isEmpty) return {'_statusCode': r.statusCode};
@@ -181,10 +184,16 @@ class ApiService {
 
   // ── wake-up ───────────────────────────────────────────────────────────────
 
+  /// Wake the Render backend (cold starts take ~30-60 s). Hits the public
+  /// /health/ endpoint — a GET on /auth/login/ would 405.
   static Future<void> wakeUp() async {
     try {
-      final r =
-          await http.get(Uri.parse('$_base/auth/login/')).timeout(_timeout);
+      final root = _base.endsWith('/api/v1')
+          ? _base.substring(0, _base.length - '/api/v1'.length)
+          : _base;
+      final r = await http
+          .get(Uri.parse('$root/health/'))
+          .timeout(const Duration(seconds: 10));
       debugPrint('>>> wakeUp: ${r.statusCode}');
     } catch (e) {
       debugPrint('>>> wakeUp error: $e');
@@ -363,6 +372,28 @@ class ApiService {
         return r;
       });
 
+  static Future<http.Response> _authedPut(
+          String path, Map<String, dynamic> body) =>
+      _withRetry(() async {
+        var h = await _authHeaders();
+        var r = await http
+            .put(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
+            .timeout(_timeout);
+        if (r.statusCode == 401) {
+          final outcome = await refreshSession();
+          if (outcome == _RefreshOutcome.success) {
+            h = await _authHeaders();
+            r = await http
+                .put(Uri.parse('$_base$path'),
+                    headers: h, body: jsonEncode(body))
+                .timeout(_timeout);
+          } else if (outcome == _RefreshOutcome.revoked) {
+            await clearTokens();
+          }
+        }
+        return r;
+      });
+
   static Future<http.Response> _authedDelete(String path) =>
       _withRetry(() async {
         var h = await _authHeaders();
@@ -392,9 +423,12 @@ class ApiService {
     required String confirmPassword,
     String role = 'patient',
   }) async {
+    // /direct/register/ takes the same body as /auth/register/ but also
+    // creates the DirectPatientProfile that lab-results/triage endpoints
+    // require — mobile signups must use it to match the web direct flow.
     final r = await http
         .post(
-          Uri.parse('$_base/auth/register/'),
+          Uri.parse('$_base/direct/register/'),
           headers: _json,
           body: jsonEncode({
             'full_name': fullName,
@@ -405,7 +439,7 @@ class ApiService {
           }),
         )
         .timeout(_timeout);
-    debugPrint('>>> register: ${r.statusCode} ${r.body}');
+    debugPrint('>>> register: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
     return _decode(r);
   }
 
@@ -433,7 +467,7 @@ class ApiService {
           body: jsonEncode(body),
         )
         .timeout(_timeout);
-    debugPrint('>>> login: ${r.statusCode} ${r.body}');
+    debugPrint('>>> login: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
     final decoded = _decode(r);
     if (r.statusCode == 200 && isSuccess(decoded)) {
       final data = decoded['data'] as Map<String, dynamic>;
@@ -521,18 +555,6 @@ class ApiService {
       await unsubscribePush();
     } catch (_) {}
     await clearTokens();
-  }
-
-  /// POST /auth/verify-email/
-  static Future<Map<String, dynamic>> verifyEmail(String token) async {
-    final r = await http
-        .post(
-          Uri.parse('$_base/auth/verify-email/'),
-          headers: _json,
-          body: jsonEncode({'token': token}),
-        )
-        .timeout(_timeout);
-    return _decode(r);
   }
 
   /// POST /auth/resend-verification/
@@ -684,14 +706,6 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /checkin/history/ — past daily summaries.
-  static Future<Map<String, dynamic>> getCheckinHistory() async =>
-      _decode(await _authedGet('/checkin/history/'));
-
-  /// GET /mood/log/phq4
-  static Future<Map<String, dynamic>> getPhq4() async =>
-      _decode(await _authedGet('/mood/log/phq4'));
-
   /// Legacy bool wrapper (prefer submitHairPattern).
   static Future<bool> submitMfg(Map<String, dynamic> body) async {
     final res = await submitHairPattern(body);
@@ -770,20 +784,13 @@ class ApiService {
     if (asi != null) body['asi'] = asi;
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
     final r = await _authedPost('/rppg/session', body);
-    debugPrint('>>> logRppgSession: ${r.statusCode} ${r.body}');
+    debugPrint('>>> logRppgSession: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
     return _decode(r);
   }
 
   /// GET /rppg/sessions?limit=30
   static Future<Map<String, dynamic>> getRppgSessions({int limit = 30}) async =>
       _decode(await _authedGet('/rppg/sessions?limit=$limit'));
-
-  /// GET /rppg/predictions
-  static Future<Map<String, dynamic>> getRppgPredictions() async {
-    final r = await _authedGet('/rppg/predictions');
-    debugPrint('>>> getRppgPredictions: ${r.statusCode}');
-    return _decode(r);
-  }
 
   /// POST /rppg/predict/metabolic-cardio
   static Future<Map<String, dynamic>> predictRppgMetabolicCardio() async {
@@ -812,20 +819,6 @@ class ApiService {
   static Future<Map<String, dynamic>> getRppgV8Sessions() async {
     final r = await _authedGet('/rppg-v8/sessions');
     debugPrint('>>> getRppgV8Sessions: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// GET /rppg-v8/predictions — stored V8 predictions.
-  static Future<Map<String, dynamic>> getRppgV8Predictions() async {
-    final r = await _authedGet('/rppg-v8/predictions');
-    debugPrint('>>> getRppgV8Predictions: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// GET /rppg-v8/metadata — model/feature metadata.
-  static Future<Map<String, dynamic>> getRppgV8Metadata() async {
-    final r = await _authedGet('/rppg-v8/metadata');
-    debugPrint('>>> getRppgV8Metadata: ${r.statusCode}');
     return _decode(r);
   }
 
@@ -875,9 +868,9 @@ class ApiService {
       'session_type': sessionType,
     };
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
-    debugPrint('>>> logRppgV8Session body: $body');
+    if (kDebugMode) debugPrint('>>> logRppgV8Session body: $body');
     final r = await _authedPost('/rppg-v8/session', body);
-    debugPrint('>>> logRppgV8Session: ${r.statusCode} ${r.body}');
+    debugPrint('>>> logRppgV8Session: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
     return _decode(r);
   }
 
@@ -885,15 +878,6 @@ class ApiService {
   static Future<Map<String, dynamic>> predictRppgV8() async {
     final r = await _authedPost('/rppg-v8/predict', {});
     debugPrint('>>> predictRppgV8: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// POST /rppg-v8/predict/regression {target}
-  static Future<Map<String, dynamic>> predictRppgV8Regression(
-      String target) async {
-    final r =
-        await _authedPost('/rppg-v8/predict/regression', {'target': target});
-    debugPrint('>>> predictRppgV8Regression($target): ${r.statusCode}');
     return _decode(r);
   }
 
@@ -1050,27 +1034,43 @@ class ApiService {
     return _decode(r);
   }
 
+  /// PUT /menstrual/cycles/{id} — same body shape as logMenstrualCycle.
+  static Future<Map<String, dynamic>> updateMenstrualCycle({
+    required String cycleId,
+    required String periodStartDate,
+    required String periodEndDate,
+    required List<int> bleedingScores,
+    required bool hasOvulationPeak,
+    required bool unusualBleeding,
+    int? rppgOvulationDay,
+  }) async {
+    final body = <String, dynamic>{
+      'period_start_date': periodStartDate,
+      'period_end_date': periodEndDate,
+      'bleeding_scores': bleedingScores,
+      'has_ovulation_peak': hasOvulationPeak,
+      'unusual_bleeding': unusualBleeding,
+    };
+    if (rppgOvulationDay != null) body['rppg_ovulation_day'] = rppgOvulationDay;
+    final r = await _authedPut('/menstrual/cycles/$cycleId', body);
+    debugPrint('>>> updateMenstrualCycle: ${r.statusCode}');
+    return _decode(r);
+  }
+
+  /// DELETE /menstrual/cycles/{id}
+  static Future<Map<String, dynamic>> deleteMenstrualCycle(
+          String cycleId) async {
+    final r = await _authedDelete('/menstrual/cycles/$cycleId');
+    debugPrint('>>> deleteMenstrualCycle: ${r.statusCode}');
+    return _decode(r);
+  }
+
   /// POST /menstrual/predict
   static Future<Map<String, dynamic>> runMenstrualPrediction() async {
     final r = await _authedPost('/menstrual/predict', {});
     debugPrint('>>> runMenstrualPrediction: ${r.statusCode}');
     return _decode(r);
   }
-
-  /// GET /menstrual/features
-  static Future<Map<String, dynamic>> getMenstrualFeatures() async {
-    final r = await _authedGet('/menstrual/features');
-    debugPrint('>>> getMenstrualFeatures: ${r.statusCode} ${r.body}');
-    return _decode(r);
-  }
-
-  /// GET /menstrual/predictions
-  static Future<Map<String, dynamic>> getMenstrualPredictionsList() async =>
-      _decode(await _authedGet('/menstrual/predictions'));
-
-  /// GET /menstrual/model-info
-  static Future<Map<String, dynamic>> getMenstrualModelInfo() async =>
-      _decode(await _authedGet('/menstrual/model-info'));
 
   // ── MOOD & COGNITIVE ──────────────────────────────────────────────────────
 
@@ -1116,9 +1116,9 @@ class ApiService {
       'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/focus', body);
-    debugPrint('>>> POST /mood/log/focus body: $body');
+    if (kDebugMode) debugPrint('>>> POST /mood/log/focus body: $body');
     debugPrint(
-        '>>> POST /mood/log/focus status: ${r.statusCode} body: ${r.body}');
+        '>>> POST /mood/log/focus status: ${r.statusCode}${kDebugMode ? ' body: ${r.body}' : ''}');
     return _decode(r);
   }
 
@@ -1134,16 +1134,16 @@ class ApiService {
       'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/sleep', body);
-    debugPrint('>>> POST /mood/log/sleep body: $body');
+    if (kDebugMode) debugPrint('>>> POST /mood/log/sleep body: $body');
     debugPrint(
-        '>>> POST /mood/log/sleep status: ${r.statusCode} body: ${r.body}');
+        '>>> POST /mood/log/sleep status: ${r.statusCode}${kDebugMode ? ' body: ${r.body}' : ''}');
     return _decode(r);
   }
 
-  /// Logs a full mood snapshot. /mood/log/complete is not part of the API
-  /// contract (it 500s on the backend), so this fans out to the four
-  /// documented endpoints instead: /mood/log/phq4, /affect, /focus, /sleep.
-  /// Individual failures are tolerated — returns a synthetic envelope.
+  /// Logs a full mood snapshot via the atomic endpoint
+  /// POST /mood/log/complete (single DB write + derived scores server-side).
+  /// Field names/ranges mirror the Node.js Joi schema; values are clamped
+  /// into range so partially-derived check-in data can't 422 the request.
   static Future<Map<String, dynamic>> logCompleteMood({
     required int phq4Item1,
     required int phq4Item2,
@@ -1156,56 +1156,32 @@ class ApiService {
     required int mentalFatigue,
     required int sleepSatisfaction,
     required double hoursSlept,
-    String? cyclePhase,
     required String logDate,
   }) async {
-    Future<Map<String, dynamic>> attempt(
-        Future<Map<String, dynamic>> Function() f) async {
-      try {
-        return await f();
-      } catch (_) {
-        return {'success': false};
-      }
-    }
-
-    final results = await Future.wait([
-      attempt(() => logPHQ4(
-          item1: phq4Item1,
-          item2: phq4Item2,
-          item3: phq4Item3,
-          item4: phq4Item4,
-          logDate: logDate)),
-      attempt(() => logAffect(
-          valence: affectValence, arousal: affectArousal, logDate: logDate)),
-      attempt(() => logFocus(
-          focusScore: focusScore,
-          memoryScore: memoryScore,
-          mentalFatigue: mentalFatigue,
-          logDate: logDate)),
-      attempt(() => logSleep(
-          sleepSatisfaction: sleepSatisfaction,
-          hoursSlept: hoursSlept,
-          logDate: logDate)),
-    ]);
-
-    final ok = results.where((r) => ApiService.isSuccess(r)).length;
-    return {
-      'success': ok > 0,
-      'status': ok == results.length ? 200 : (ok > 0 ? 207 : 500),
-      'message': ok == results.length
-          ? 'Mood data logged.'
-          : '$ok/4 mood logs saved.',
-      'data': {'logs_saved': ok, 'logs_total': results.length},
+    int clamp10(int v) => v.clamp(1, 10);
+    final body = {
+      'phq4_item1': phq4Item1.clamp(0, 3),
+      'phq4_item2': phq4Item2.clamp(0, 3),
+      'phq4_item3': phq4Item3.clamp(0, 3),
+      'phq4_item4': phq4Item4.clamp(0, 3),
+      'affect_valence': affectValence.clamp(1, 10),
+      'affect_arousal': affectArousal.clamp(1, 10),
+      'focus_score': clamp10(focusScore),
+      'memory_score': clamp10(memoryScore),
+      'mental_fatigue': clamp10(mentalFatigue),
+      'sleep_quality': clamp10(sleepSatisfaction),
+      'hours_slept': hoursSlept.clamp(0.0, 12.0),
+      'log_date': logDate,
     };
+    final r = await _authedPost('/mood/log/complete', body);
+    debugPrint(
+        '>>> POST /mood/log/complete status: ${r.statusCode}${kDebugMode ? ' body: ${r.body}' : ''}');
+    return _decode(r);
   }
 
   /// GET /mood/history?limit=30
   static Future<Map<String, dynamic>> getMoodHistory({int limit = 30}) async =>
       _decode(await _authedGet('/mood/history?limit=$limit'));
-
-  /// GET /mood/summary/today/
-  static Future<Map<String, dynamic>> getMoodSummaryToday() async =>
-      _decode(await _authedGet('/mood/summary/today/'));
 
   /// GET /mood/predict
   static Future<Map<String, dynamic>> getMoodPredictions() async {
@@ -1253,10 +1229,6 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /predictions/history/
-  static Future<Map<String, dynamic>> getPredictionHistory() async =>
-      _decode(await _authedGet('/predictions/history/'));
-
   /// GET /predictions/comprehensive/history/?page=&page_size=
   static Future<Map<String, dynamic>> getComprehensiveHistory(
       {int page = 1, int pageSize = 100}) async {
@@ -1266,40 +1238,9 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /predictions/<id>/
-  static Future<Map<String, dynamic>> getPrediction(String id) async =>
-      _decode(await _authedGet('/predictions/$id/'));
-
   /// GET /predictions/<id>/features/
   static Future<Map<String, dynamic>> getPredictionFeatures(String id) async =>
       _decode(await _authedGet('/predictions/$id/features/'));
-
-  // ── CYCLE / PERIOD stats (derived from /menstrual/history) ────────────────
-
-  /// Computes cycle stats client-side from /menstrual/history since there is
-  /// no dedicated /cycle/stats/ endpoint in the current API.
-  static Future<Map<String, dynamic>> getCycleStats() async {
-    final r = await getMenstrualHistory();
-    if (!isSuccess(r)) return r;
-
-    final data = (r['data'] as Map<String, dynamic>?) ?? r;
-    final cycles = (data['cycles'] as List?) ?? const [];
-    final aggregates = (data['updated_aggregates'] as Map<String, dynamic>?) ??
-        (data['aggregates'] as Map<String, dynamic>?) ??
-        {};
-
-    return {
-      '_statusCode': 200,
-      'success': true,
-      'data': {
-        'n_cycles': cycles.length,
-        'avg_cycle_length': aggregates['mean_cycle_len'],
-        'avg_period_length': aggregates['mean_menses_len'],
-        'clv': aggregates['CLV'],
-        'cycles': cycles,
-      },
-    };
-  }
 
   // ── CHAT / PHC ────────────────────────────────────────────────────────────
 
@@ -1418,21 +1359,6 @@ class ApiService {
     return _decode(r);
   }
 
-  /// GET /predict/pcos/referral/
-  static Future<Map<String, dynamic>> getPcosReferral() async {
-    final r = await _authedGet('/predict/pcos/referral/');
-    debugPrint('>>> getPcosReferral: ${r.statusCode}');
-    return _decode(r);
-  }
-
-  /// POST /reports/generate/
-  static Future<Map<String, dynamic>> generateReport(
-      {String type = 'referral'}) async {
-    final r = await _authedPost('/reports/generate/', {'type': type});
-    debugPrint('>>> generateReport: ${r.statusCode}');
-    return _decode(r);
-  }
-
   // ── LAB RESULTS (/direct/) ────────────────────────────────────────────────
 
   /// GET /direct/lab-results/ — up to 100 recent saved records.
@@ -1444,11 +1370,15 @@ class ApiService {
 
   /// POST /direct/lab-results/ — save reviewed values. [values] keys must be
   /// from the supported set (lh, fsh, amh, testosterone, dheas, glucose,
-  /// fasting_insulin, hba1c, tsh); [documentId] links an uploaded report.
+  /// fasting_insulin, hba1c, tsh); [documentId] links an uploaded report;
+  /// [context] carries optional per-test clinical context (cycle_day,
+  /// fasting_confirmed, pregnant, hormonal_contraception, metformin,
+  /// cycle_irregular, symptoms, other_medication).
   static Future<Map<String, dynamic>> saveLabResults({
     required Map<String, double> values,
     String? resultDate,
     String? documentId,
+    Map<String, dynamic>? context,
   }) async {
     final body = <String, dynamic>{'values': values};
     if (resultDate != null && resultDate.isNotEmpty) {
@@ -1457,8 +1387,11 @@ class ApiService {
     if (documentId != null && documentId.isNotEmpty) {
       body['document_id'] = documentId;
     }
+    if (context != null && context.isNotEmpty) {
+      body['context'] = context;
+    }
     final r = await _authedPost('/direct/lab-results/', body);
-    debugPrint('>>> saveLabResults: ${r.statusCode} ${r.body}');
+    debugPrint('>>> saveLabResults: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
     return _decode(r);
   }
 
@@ -1499,7 +1432,85 @@ class ApiService {
     if (lga.trim().isNotEmpty) {
       path += '&lga=${Uri.encodeQueryComponent(lga.trim())}';
     }
-    return _decode(await http.get(Uri.parse('$_base$path')).timeout(_timeout));
+    // Endpoint is AllowAny, but _authedGet adds retry/401-refresh handling —
+    // both callers (onboarding, referral) are authenticated anyway.
+    return _decode(await _authedGet(path));
+  }
+
+  /// GET /centers/lga/ — canonical states + LGAs for onboarding dropdowns.
+  /// Response envelope: { data: { states: [{ state_name, lgas: [{ name }] }] } }
+  static Future<Map<String, dynamic>> getLgaStates() async {
+    return _decode(await _authedGet('/centers/lga/'));
+  }
+
+  // ── DIRECT PATIENT: emergency hospital picker (onboarding step 7) ──────────
+
+  /// GET /direct/status/ → { is_direct, onboarding_step, ... }
+  static Future<Map<String, dynamic>> getDirectStatus() async {
+    final res = await _decode(await _authedGet('/direct/status/'));
+    final data = res['data'];
+    return data is Map<String, dynamic> ? data : const {};
+  }
+
+  /// GET /direct/hospitals/?state_name=&lga_name=&search=&page=&page_size=
+  /// Envelope: { data: { count, results: [...] }, meta: { count, ... } }
+  static Future<Map<String, dynamic>> listDirectHospitals({
+    String stateName = '',
+    String lgaName = '',
+    String search = '',
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    var path = '/direct/hospitals/?page=$page&page_size=$pageSize';
+    if (stateName.isNotEmpty) {
+      path += '&state_name=${Uri.encodeQueryComponent(stateName)}';
+    }
+    if (lgaName.isNotEmpty) {
+      path += '&lga_name=${Uri.encodeQueryComponent(lgaName)}';
+    }
+    if (search.isNotEmpty) {
+      path += '&search=${Uri.encodeQueryComponent(search)}';
+    }
+    final res = await _decode(await _authedGet(path));
+    final data = res['data'];
+    final meta = res['meta'];
+    List<dynamic> results = const [];
+    int count = 0;
+    if (data is Map && data['results'] is List) {
+      results = data['results'] as List;
+      count = (data['count'] as num?)?.toInt() ?? results.length;
+    } else if (data is List) {
+      results = data;
+      count = results.length;
+    }
+    if (meta is Map && meta['count'] != null) {
+      count = (meta['count'] as num).toInt();
+    }
+    return {'count': count, 'results': results};
+  }
+
+  /// GET /direct/emergency-hospitals/ → { data: [pick, ...] }
+  static Future<List<Map<String, dynamic>>> getEmergencyHospitals() async {
+    final res = await _decode(await _authedGet('/direct/emergency-hospitals/'));
+    final data = res['data'];
+    if (data is List) {
+      return data
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    }
+    return const [];
+  }
+
+  /// PUT /direct/emergency-hospitals/  body: { hospital_ids: [int, ...] }
+  static Future<Map<String, dynamic>> updateEmergencyHospitals(
+      List<int> hospitalIds) async {
+    return _decode(await _authedPut(
+        '/direct/emergency-hospitals/', {'hospital_ids': hospitalIds}));
+  }
+
+  /// POST /direct/complete/ — requires ≥1 emergency hospital pick.
+  static Future<Map<String, dynamic>> completeDirectOnboarding() async {
+    return _decode(await _authedPost('/direct/complete/', {}));
   }
 
   /// POST /centers/change-request/
@@ -1521,10 +1532,6 @@ class ApiService {
   /// GET /centers/change-request/
   static Future<Map<String, dynamic>> getChangeRequests() async =>
       _decode(await _authedGet('/centers/change-request/'));
-
-  /// GET /centers/change-request/<id>/
-  static Future<Map<String, dynamic>> getChangeRequest(String id) async =>
-      _decode(await _authedGet('/centers/change-request/$id/'));
 
   // ── SETTINGS ──────────────────────────────────────────────────────────────
 

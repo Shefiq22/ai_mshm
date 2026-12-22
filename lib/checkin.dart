@@ -803,8 +803,8 @@ class _MorningCheckinState extends State<MorningCheckinScreen> {
         affectArousal: _fatigue > 5 ? 1 : 2,
         focusScore: (10 - _fatigue).round(),
         memoryScore: (10 - _fatigue).round(),
-        mentalFatigue: _fatigue.round(),
-        sleepSatisfaction: 0,
+        mentalFatigue: (10 - _fatigue).round(),
+        sleepSatisfaction: 5,
         hoursSlept: 8.0,
         logDate: ApiService.todayIso,
       );

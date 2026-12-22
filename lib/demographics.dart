@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
 import 'app_colors.dart';
@@ -269,6 +270,12 @@ class _DemographicsScreenState extends State<DemographicsScreen> {
       final res = await ApiService.updateOnboardingProfile(body);
       if (!mounted) return;
       if (ApiService.isSuccess(res)) {
+        // Keep the cached user_sex in sync so gender-filtered UI (dashboard,
+        // risk screens) reflects the new value without waiting for a reload.
+        if (body.containsKey('gender')) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('user_sex', _gender ?? '');
+        }
         // Re-GET so server-computed fields (age, bmi) refresh the card.
         await _load();
         if (mounted) {

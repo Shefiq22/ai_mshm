@@ -47,6 +47,23 @@ class _LabUploadState extends State<LabUploadScreen>
   bool _uploading = false;
   bool _saving = false;
   String? _saveError;
+  DateTime? _resultDate;
+
+  // Optional per-test clinical context (sent as `context` to the API).
+  final _cycleDayCtrl = TextEditingController();
+  String? _fasting; // 'yes' | 'no'
+  String? _pregnant;
+  String? _contraception;
+  String? _metformin;
+  final Set<String> _symptoms = {};
+
+  static const _symptomOptions = {
+    'acne': 'Acne',
+    'hirsutism': 'Excess hair growth',
+    'hair_loss': 'Hair loss',
+    'weight_gain': 'Weight gain',
+    'missed_periods': 'Missed periods',
+  };
 
   // Upload flow state: the document id links saved values back to the
   // uploaded report (POST /direct/lab-results document_id).
@@ -81,10 +98,28 @@ class _LabUploadState extends State<LabUploadScreen>
   @override
   void dispose() {
     _tabs.dispose();
+    _cycleDayCtrl.dispose();
     for (final c in _fields.values) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// Builds the optional `context` payload for POST /direct/lab-results/.
+  /// Only non-empty values are sent; the backend fills the rest from the
+  /// user's profile.
+  Map<String, dynamic> _buildContext() {
+    final ctx = <String, dynamic>{};
+    final day = int.tryParse(_cycleDayCtrl.text.trim());
+    if (day != null && day >= 1 && day <= 45) ctx['cycle_day'] = day;
+    if (_fasting != null) ctx['fasting_confirmed'] = _fasting == 'yes';
+    if (_pregnant != null) ctx['pregnant'] = _pregnant == 'yes';
+    if (_contraception != null) {
+      ctx['hormonal_contraception'] = _contraception == 'yes';
+    }
+    if (_metformin != null) ctx['metformin'] = _metformin == 'yes';
+    if (_symptoms.isNotEmpty) ctx['symptoms'] = _symptoms.toList();
+    return ctx;
   }
 
   Future<void> _loadHistory() async {
@@ -139,7 +174,11 @@ class _LabUploadState extends State<LabUploadScreen>
       // document_id links entries saved from an uploaded report.
       final res = await ApiService.saveLabResults(
         values: values,
+        resultDate: _resultDate == null
+            ? null
+            : '${_resultDate!.year}-${_resultDate!.month.toString().padLeft(2, '0')}-${_resultDate!.day.toString().padLeft(2, '0')}',
         documentId: _documentId,
+        context: _buildContext(),
       );
       if (!mounted) return;
       if (!ApiService.isSuccess(res)) {
@@ -276,6 +315,122 @@ class _LabUploadState extends State<LabUploadScreen>
           padding: const EdgeInsets.all(20),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            // Test date — optional, sent as result_date.
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: _resultDate ?? DateTime.now(),
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime.now(),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() => _resultDate = picked);
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceWhite,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.inputBorder),
+                  ),
+                  child: Row(children: [
+                    const Icon(Icons.calendar_today_outlined,
+                        size: 18, color: AppColors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _resultDate == null
+                            ? 'Test date (optional)'
+                            : 'Test date: ${_resultDate!.year}-${_resultDate!.month.toString().padLeft(2, '0')}-${_resultDate!.day.toString().padLeft(2, '0')}',
+                        style: AppTextStyles.inputText,
+                      ),
+                    ),
+                    if (_resultDate != null)
+                      GestureDetector(
+                        onTap: () => setState(() => _resultDate = null),
+                        child: Icon(Icons.close,
+                            size: 16, color: AppColors.textLight),
+                      ),
+                  ]),
+                ),
+              ),
+            ),
+
+            // Test context (optional) — improves server-side interpretation.
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceWhite,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.cardBorder),
+              ),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Test context (optional)',
+                        style: AppTextStyles.cardTitle
+                            .copyWith(fontSize: 14)),
+                    const SizedBox(height: 2),
+                    Text(
+                        'Helps interpretation account for timing and medications.',
+                        style: AppTextStyles.smallText),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _cycleDayCtrl,
+                      keyboardType: TextInputType.number,
+                      style: AppTextStyles.inputText,
+                      decoration: const InputDecoration(
+                        labelText: 'Cycle day (1–45)',
+                        hintText: 'e.g. 3',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _contextToggle('Fasting sample', _fasting,
+                        (v) => setState(() => _fasting = v)),
+                    _contextToggle('Currently pregnant', _pregnant,
+                        (v) => setState(() => _pregnant = v)),
+                    _contextToggle('On hormonal contraception',
+                        _contraception,
+                        (v) => setState(() => _contraception = v)),
+                    _contextToggle('Taking metformin', _metformin,
+                        (v) => setState(() => _metformin = v)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _symptomOptions.entries.map((e) {
+                        final selected = _symptoms.contains(e.key);
+                        return FilterChip(
+                          label: Text(e.value,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: selected
+                                      ? Colors.white
+                                      : AppColors.textDark)),
+                          selected: selected,
+                          onSelected: (on) => setState(() => on
+                              ? _symptoms.add(e.key)
+                              : _symptoms.remove(e.key)),
+                          selectedColor: AppColors.primary,
+                          backgroundColor: AppColors.background,
+                          side: BorderSide(
+                              color: selected
+                                  ? AppColors.primary
+                                  : AppColors.cardBorder),
+                          showCheckmark: false,
+                        );
+                      }).toList(),
+                    ),
+                  ]),
+            ),
+
             // Computed values
             if (_lhFsh != null || _homaIr != null)
               Container(
@@ -493,10 +648,55 @@ class _LabUploadState extends State<LabUploadScreen>
                                 const SizedBox(height: 6),
                                 Text(chips, style: AppTextStyles.smallText),
                               ],
+                              if (item['interpretation'] is Map) ...[
+                                const SizedBox(height: 8),
+                                _LabInterpretationView(
+                                  interp: Map<String, dynamic>.from(
+                                      item['interpretation'] as Map),
+                                ),
+                              ],
                             ]),
                       );
                     },
                   ),
+      ]),
+    );
+  }
+
+  Widget _yesNoChip(String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primary : AppColors.background,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: selected ? AppColors.primary : AppColors.cardBorder),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: selected ? Colors.white : AppColors.textMedium)),
+      ),
+    );
+  }
+
+  Widget _contextToggle(
+      String label, String? value, ValueChanged<String?> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(children: [
+        Expanded(
+            child: Text(label,
+                style: AppTextStyles.smallText.copyWith(
+                    fontSize: 13, color: AppColors.textDark))),
+        _yesNoChip('Yes', value == 'yes',
+            () => onChanged(value == 'yes' ? null : 'yes')),
+        const SizedBox(width: 6),
+        _yesNoChip('No', value == 'no',
+            () => onChanged(value == 'no' ? null : 'no')),
       ]),
     );
   }
@@ -836,9 +1036,8 @@ class ClinicalStatusScreen extends StatefulWidget {
 }
 
 class _ClinicalStatusState extends State<ClinicalStatusScreen> {
-  // Biomarker display list — values populated from onboarding profile /
-  // latest prediction response. Until a dedicated biomarker-list endpoint
-  // exists, this remains statically structured with dynamic values filled in.
+  // Biomarker display list — values populated from the latest saved panel
+  // (GET /direct/lab-results/ → values map keyed by API biomarker names).
   final _biomarkers = [
     {'name': 'LH', 'value': null, 'unit': 'IU/L', 'date': null, 'ok': false},
     {'name': 'FSH', 'value': null, 'unit': 'IU/L', 'date': null, 'ok': false},
@@ -876,6 +1075,7 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
   ];
 
   bool _loading = true;
+  Map<String, dynamic>? _interpretation;
 
   @override
   void initState() {
@@ -885,39 +1085,54 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
 
   Future<void> _loadClinicalData() async {
     try {
-      // GET /predictions/latest/ — may include clinical_data layer
-      final result = await ApiService.getLatestPrediction();
+      // GET /direct/lab-results/ — saved panels store biomarkers under
+      // `values` with the supported API keys (lh, fsh, amh, testosterone,
+      // dheas, glucose, fasting_insulin, hba1c, tsh).
+      final result = await ApiService.getLabResults();
       if (!mounted) return;
       if (ApiService.isSuccess(result)) {
-        final data = (result['data'] as Map<String, dynamic>?) ?? {};
-        final clinical = data['clinical_data'] as Map<String, dynamic>?;
-        if (clinical != null) {
-          // Map known backend keys to display rows
-          final keyMap = {
-            'lh': 'LH',
-            'fsh': 'FSH',
-            'amh': 'AMH',
-            'free_testosterone': 'Free Testosterone',
-            'dheas': 'DHEAS',
-            'fasting_glucose': 'Fasting Glucose',
-            'fasting_insulin': 'Fasting Insulin',
-            'hba1c': 'HbA1c',
-            'tsh': 'TSH',
-          };
-          for (int i = 0; i < _biomarkers.length; i++) {
-            final name = _biomarkers[i]['name'] as String;
-            final apiKey = keyMap.entries
-                .firstWhere((e) => e.value == name,
-                    orElse: () => const MapEntry('', ''))
-                .key;
-            if (apiKey.isNotEmpty && clinical.containsKey(apiKey)) {
-              setState(() {
-                _biomarkers[i]['value'] = clinical[apiKey]?.toString();
-                _biomarkers[i]['ok'] = true;
-              });
+        final data = result['data'];
+        if (data is! List || data.isEmpty) return;
+        final latest = data.first;
+        if (latest is! Map) return;
+        final latestMap = Map<String, dynamic>.from(latest);
+        final values = latestMap['values'];
+        if (latestMap['interpretation'] is Map) {
+          _interpretation = Map<String, dynamic>.from(
+              latestMap['interpretation'] as Map);
+        }
+        if (values is! Map) return;
+        final rawDate =
+            (latest['result_date'] ?? latest['created_at'])?.toString();
+        final date = rawDate == null
+            ? null
+            : rawDate.substring(0, rawDate.length >= 10 ? 10 : rawDate.length);
+
+        // Display name → stored API key.
+        const keyMap = {
+          'LH': 'lh',
+          'FSH': 'fsh',
+          'AMH': 'amh',
+          'Free Testosterone': 'testosterone',
+          'DHEAS': 'dheas',
+          'Fasting Glucose': 'glucose',
+          'Fasting Insulin': 'fasting_insulin',
+          'HbA1c': 'hba1c',
+          'TSH': 'tsh',
+        };
+        setState(() {
+          for (final m in _biomarkers) {
+            final apiKey = keyMap[m['name'] as String];
+            final raw = apiKey == null ? null : values[apiKey];
+            if (raw is num) {
+              m['value'] = raw == raw.roundToDouble()
+                  ? raw.toStringAsFixed(0)
+                  : raw.toStringAsFixed(1);
+              m['date'] = date;
+              m['ok'] = true;
             }
           }
-        }
+        });
       }
     } catch (_) {
     } finally {
@@ -1049,6 +1264,13 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
                           ),
                         )),
 
+                    if (_interpretation != null) ...[
+                      const SizedBox(height: 20),
+                      Text('Interpretation', style: AppTextStyles.sectionHeader),
+                      const SizedBox(height: 12),
+                      _LabInterpretationView(interp: _interpretation!),
+                    ],
+
                     const SizedBox(height: 20),
                     Text('Imaging', style: AppTextStyles.sectionHeader),
                     const SizedBox(height: 12),
@@ -1098,6 +1320,337 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
                     const SizedBox(height: 24),
                   ]),
             ),
+    );
+  }
+}
+
+/// Compact renderer for the server-computed `interpretation` payload on a
+/// saved lab result (GET/POST /direct/lab-results/). All wording and
+/// thresholds come from the backend — this only displays them.
+class _LabInterpretationView extends StatelessWidget {
+  final Map<String, dynamic> interp;
+  const _LabInterpretationView({required this.interp});
+
+  static const _flagLabels = {
+    'LOW': 'Low',
+    'NORMAL': 'Normal',
+    'HIGH': 'High',
+    'VERY_HIGH': 'Very high',
+    'VERY_LOW': 'Very low',
+    'CRITICAL_LOW': 'Critically low',
+    'PREDIABETES_RANGE': 'Prediabetes range',
+    'DIABETES_RANGE': 'Diabetes range',
+    'BORDERLINE': 'Borderline',
+    'ELEVATED': 'Elevated',
+  };
+
+  static const _pcosTiers = {
+    'no_strong_pattern': 'No strong PCOS pattern',
+    'some_features': 'Some features consistent with PCOS',
+    'consistent': 'Pattern consistent with PCOS',
+  };
+
+  Color _flagColor(String? flag) {
+    switch (flag) {
+      case 'NORMAL':
+        return AppColors.riskLow;
+      case 'LOW':
+      case 'VERY_LOW':
+      case 'CRITICAL_LOW':
+      case 'DIABETES_RANGE':
+      case 'VERY_HIGH':
+        return AppColors.riskHigh;
+      default:
+        return AppColors.warningAmber;
+    }
+  }
+
+  Widget _flagChip(String? flag) {
+    if (flag == null) return const SizedBox.shrink();
+    final label = _flagLabels[flag] ?? flag;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: _flagColor(flag).withOpacity(0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _flagColor(flag).withOpacity(0.4)),
+      ),
+      child: Text(label,
+          style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: _flagColor(flag))),
+    );
+  }
+
+  Widget _sectionLabel(String text) => Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 4),
+        child: Text(text.toUpperCase(),
+            style: AppTextStyles.smallText.copyWith(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textLight,
+                letterSpacing: 0.6)),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final alerts = (interp['critical_alerts'] as List?) ?? const [];
+    final allPatterns = ((interp['patterns'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final patterns =
+        allPatterns.where((p) => p['suppressed'] != true).toList();
+    final suppressed =
+        allPatterns.where((p) => p['suppressed'] == true).toList();
+    final notes = (interp['context_notes'] as List?) ?? const [];
+    final suggested = (interp['suggested_tests'] as List?) ?? const [];
+    final disclaimer = interp['disclaimer']?.toString() ?? '';
+    final pcos = interp['pcos_pattern'];
+    final parameters =
+        (interp['parameters'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final derived =
+        (interp['derived'] as Map?)?.cast<String, dynamic>() ?? const {};
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.primary.withOpacity(0.05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.primary.withOpacity(0.2)),
+      ),
+      child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.science_outlined,
+              size: 16, color: AppColors.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('Result interpretation',
+                style: AppTextStyles.cardTitle.copyWith(fontSize: 14)),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        for (final a in alerts)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(
+                  a['severity'] == 'urgent'
+                      ? Icons.error_outline
+                      : Icons.warning_amber_rounded,
+                  size: 14,
+                  color: AppColors.riskHigh),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: Text(a['message']?.toString() ?? '',
+                      style: const TextStyle(
+                          fontSize: 12, color: AppColors.riskHigh))),
+            ]),
+          ),
+        if (pcos is Map)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.primary.withOpacity(0.3)),
+            ),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('PCOS pattern score',
+                            style: AppTextStyles.smallText.copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textDark)),
+                        Text('${pcos['score'] ?? 0}/6',
+                            style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.primary)),
+                      ]),
+                  Text(
+                      _pcosTiers[pcos['tier']] ?? pcos['tier']?.toString() ?? '',
+                      style: AppTextStyles.smallText.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.primary)),
+                  if (pcos['message'] != null)
+                    Text(pcos['message'].toString(),
+                        style: AppTextStyles.smallText.copyWith(fontSize: 11)),
+                ]),
+          ),
+        if (parameters.isNotEmpty || derived.isNotEmpty) ...[
+          _sectionLabel('Your values'),
+          Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.cardBorder),
+            ),
+            child: Column(children: [
+              for (final e in parameters.entries)
+                Builder(builder: (_) {
+                  final p = Map<String, dynamic>.from(e.value as Map);
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      border: Border(
+                          bottom: BorderSide(
+                              color: AppColors.cardBorder, width: 0.5)),
+                    ),
+                    child: Row(children: [
+                      Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(p['label']?.toString() ?? e.key,
+                                  style: AppTextStyles.smallText.copyWith(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textDark)),
+                              Text(
+                                  '${p['value']} ${p['unit']} · ref ${p['reference']}',
+                                  style: AppTextStyles.smallText.copyWith(
+                                      fontSize: 10,
+                                      color: AppColors.textLight)),
+                              if (p['flag'] == null &&
+                                  p['flag_meaning'] != null)
+                                Text('no flag — ranges not validated for this profile',
+                                    style: AppTextStyles.smallText.copyWith(
+                                        fontSize: 10,
+                                        color: AppColors.warningAmber)),
+                            ]),
+                      ),
+                      _flagChip(p['flag'] as String?),
+                    ]),
+                  );
+                }),
+              for (final e in derived.entries)
+                Builder(builder: (_) {
+                  final d = Map<String, dynamic>.from(e.value as Map);
+                  final label = e.key == 'homa_ir'
+                      ? 'HOMA-IR (insulin resistance index)'
+                      : 'LH:FSH ratio';
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    color: AppColors.surfaceLight.withOpacity(0.5),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(label,
+                            style: AppTextStyles.smallText.copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textDark)),
+                      ),
+                      Text('${d['value']}',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textDark)),
+                      const SizedBox(width: 6),
+                      _flagChip(d['flag'] as String?),
+                    ]),
+                  );
+                }),
+            ]),
+          ),
+        ],
+        for (final p in patterns)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Expanded(
+                      child: Text('${p['name']} — ${p['confidence']}',
+                          style: AppTextStyles.smallText.copyWith(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textDark)),
+                    ),
+                  ]),
+                  Text(p['message']?.toString() ?? '',
+                      style: AppTextStyles.smallText.copyWith(fontSize: 11)),
+                  if (p['reason'] != null &&
+                      (p['reason'] as String).isNotEmpty)
+                    Text(p['reason'].toString(),
+                        style: AppTextStyles.smallText.copyWith(
+                            fontSize: 10, color: AppColors.textLight)),
+                  if (p['missing_inputs'] is List &&
+                      (p['missing_inputs'] as List).isNotEmpty)
+                    Text(
+                        'To improve this result, add: ${(p['missing_inputs'] as List).join(', ')}.',
+                        style: AppTextStyles.smallText.copyWith(
+                            fontSize: 10, color: AppColors.textLight)),
+                  if (p['next_steps'] is List &&
+                      (p['next_steps'] as List).isNotEmpty)
+                    Text(
+                        'Next step: ${(p['next_steps'] as List).join(' · ')}',
+                        style: AppTextStyles.smallText.copyWith(
+                            fontSize: 10, color: AppColors.textLight)),
+                ]),
+          ),
+        if (suppressed.isNotEmpty) ...[
+          _sectionLabel('Not evaluated'),
+          for (final p in suppressed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p['name']?.toString() ?? '',
+                        style: AppTextStyles.smallText.copyWith(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textLight)),
+                    Text(
+                        p['suppression_note']?.toString() ??
+                            'Not evaluated with the information provided.',
+                        style: AppTextStyles.smallText.copyWith(
+                            fontSize: 10, color: AppColors.textLight)),
+                  ]),
+            ),
+        ],
+        if (patterns.isEmpty && alerts.isEmpty)
+          Text('No strong patterns stood out in these results.',
+              style: AppTextStyles.smallText.copyWith(fontSize: 12)),
+        if (notes.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              notes.map((n) => '• $n').join('\n'),
+              style: AppTextStyles.smallText.copyWith(
+                  fontSize: 10, color: AppColors.textLight, height: 1.4),
+            ),
+          ),
+        if (suggested.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Tests that could add confidence: ${suggested.join(', ')}.',
+              style: AppTextStyles.smallText.copyWith(
+                  fontSize: 10, color: AppColors.textLight, height: 1.4),
+            ),
+          ),
+        if (disclaimer.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(disclaimer,
+                style: AppTextStyles.smallText.copyWith(
+                    fontSize: 10, color: AppColors.textLight)),
+          ),
+      ]),
     );
   }
 }

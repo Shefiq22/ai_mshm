@@ -9,10 +9,10 @@ import 'subscription_service.dart';
 
 /// Subscription / plan selection screen.
 ///
-/// Shows the Monthly ⇄ Annual (save 20%) toggle and the Basic / Premium plan
-/// cards. "Choose" calls POST /subscriptions/initiate/ (Paystack) and opens
-/// the returned checkout URL in an in-app webview; when Paystack redirects
-/// back with a reference the app calls POST /subscriptions/verify/.
+/// Shows the Basic / Premium plan cards. "Choose" calls
+/// POST /subscriptions/initiate/ (Paystack) and opens the returned checkout
+/// URL in an in-app webview; when Paystack redirects back with a reference
+/// the app calls POST /subscriptions/verify/.
 class SubscriptionScreen extends StatefulWidget {
   const SubscriptionScreen({super.key});
 
@@ -406,9 +406,12 @@ class _CheckoutWebViewState extends State<_CheckoutWebView> {
       final res = await ApiService.verifyPayment(reference: reference);
       if (!mounted) return;
       final ok = ApiService.isSuccess(res);
+      // Capture the messenger BEFORE popping — `context` belongs to this
+      // route and is defunct afterwards.
+      final messenger = ScaffoldMessenger.of(context);
       Navigator.pop(context, ok);
       if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        messenger.showSnackBar(SnackBar(
             content: Text(
                 'Payment received but not confirmed yet: ${res['message'] ?? 'please try again'}')));
       }

@@ -13,20 +13,28 @@ import 'api_service.dart';
 // ══════════════════════════════════════════════════════════════════════════════
 
 class _PeriodEntry {
+  final String   id;
   final DateTime startDate;
   final DateTime endDate;
   final int      mensesLength;
   final int?     cycleLength;
   final int?     cycleNumber;
   final bool     hasOvulationPeak;
+  final List<int> bleedingScores;
+  final bool     unusualBleeding;
+  final int?     rppgOvulationDay;
 
   const _PeriodEntry({
+    required this.id,
     required this.startDate,
     required this.endDate,
     required this.mensesLength,
     this.cycleLength,
     this.cycleNumber,
     required this.hasOvulationPeak,
+    this.bleedingScores = const [],
+    this.unusualBleeding = false,
+    this.rppgOvulationDay,
   });
 }
 
@@ -111,12 +119,20 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
               ?? (e2.difference(s).inDays + 1);
 
           parsed.add(_PeriodEntry(
+            id: p['id'] as String? ?? '',
             startDate: s,
             endDate: e2,
             mensesLength: mensesLength,
             cycleLength: (p['cycleLength'] as num?)?.toInt(),
             cycleNumber: (p['cycleNumber'] as num?)?.toInt(),
             hasOvulationPeak: p['hasOvulationPeak'] == true,
+            bleedingScores: (p['bleedingScores'] as List?)
+                    ?.whereType<num>()
+                    .map((e) => e.toInt())
+                    .toList() ??
+                const [],
+            unusualBleeding: p['unusualBleeding'] == true,
+            rppgOvulationDay: (p['rppgOvulationDay'] as num?)?.toInt(),
           ));
         }
       }
@@ -132,12 +148,16 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
         final prevStart = i + 1 < parsed.length ? parsed[i + 1].startDate : null;
         if (prevStart == null) continue;
         parsed[i] = _PeriodEntry(
+          id: entry.id,
           startDate: entry.startDate,
           endDate: entry.endDate,
           mensesLength: entry.mensesLength,
           cycleLength: entry.startDate.difference(prevStart).inDays,
           cycleNumber: entry.cycleNumber,
           hasOvulationPeak: entry.hasOvulationPeak,
+          bleedingScores: entry.bleedingScores,
+          unusualBleeding: entry.unusualBleeding,
+          rppgOvulationDay: entry.rppgOvulationDay,
         );
       }
 
@@ -293,6 +313,43 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
       MaterialPageRoute(builder: (_) => const PeriodLogScreen()),
     );
     if (saved == true && mounted) _loadAll();
+  }
+
+  Future<void> _openEditPeriod(_PeriodEntry entry) async {
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => PeriodLogScreen(editing: entry)),
+    );
+    if (saved == true && mounted) _loadAll();
+  }
+
+  Future<void> _confirmDeletePeriod(_PeriodEntry entry) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete period?'),
+        content: const Text(
+            'This will remove the logged period and update your cycle statistics.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final res = await ApiService.deleteMenstrualCycle(entry.id);
+    if (!mounted) return;
+    if (ApiService.isSuccess(res)) {
+      _loadAll();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not delete period. Please try again.')));
+    }
   }
 
   String _formatRange(DateTime s, DateTime e) {
@@ -591,7 +648,11 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
                 else
                   ..._periods.map((p) => Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: _RecentPeriodCard(entry: p),
+                        child: _RecentPeriodCard(
+                          entry: p,
+                          onEdit: p.id.isEmpty ? null : () => _openEditPeriod(p),
+                          onDelete: p.id.isEmpty ? null : () => _confirmDeletePeriod(p),
+                        ),
                       )),
 
                 const SizedBox(height: 8),
@@ -629,7 +690,8 @@ class _CycleCalendarScreenState extends State<CycleCalendarScreen> {
 // PeriodLogScreen  (unchanged from prior version)
 // ══════════════════════════════════════════════════════════════════════════════
 class PeriodLogScreen extends StatefulWidget {
-  const PeriodLogScreen({super.key});
+  final _PeriodEntry? editing;
+  const PeriodLogScreen({super.key, this.editing});
   @override
   State<PeriodLogScreen> createState() => _PeriodLogScreenState();
 }
@@ -640,6 +702,16 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
   @override
   void initState() {
     super.initState();
+    final e = widget.editing;
+    if (e != null) {
+      _startDate = e.startDate;
+      _endDate = e.endDate;
+      _unusualBleeding = e.unusualBleeding;
+      final days = _days;
+      for (var i = 0; i < days.length && i < e.bleedingScores.length; i++) {
+        _intensity[days[i]] = (e.bleedingScores[i] - 1).clamp(0, 3);
+      }
+    }
     _guardSex();
   }
 
@@ -700,6 +772,31 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
       // _intensity map is 0–3, so shift up by one before sending.
       final List<int> bleedingScores =
           _days.map((d) => (_intensity[d] ?? 2) + 1).toList();
+
+      if (widget.editing != null) {
+        final editResult = await ApiService.updateMenstrualCycle(
+          cycleId: widget.editing!.id,
+          periodStartDate: fmt(_startDate!),
+          periodEndDate: fmt(_endDate!),
+          bleedingScores: bleedingScores,
+          hasOvulationPeak: widget.editing!.hasOvulationPeak,
+          unusualBleeding: _unusualBleeding,
+          rppgOvulationDay: widget.editing!.rppgOvulationDay,
+        );
+        if (!mounted) return;
+        final editCode = editResult['_statusCode'] as int? ?? 0;
+        final editSaved = editCode == 200 || ApiService.isSuccess(editResult);
+        if (!editSaved) {
+          setState(() {
+            _submitError = (editResult['message'] as String?)
+                ?? 'Could not update period. Please try again.';
+            _submitting = false;
+          });
+          return;
+        }
+        Navigator.pop(context, true);
+        return;
+      }
 
       final logResult = await ApiService.logMenstrualCycle(
         periodStartDate: fmt(_startDate!),
@@ -862,7 +959,7 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Column(children: [
-        _PLHeader(),
+        _PLHeader(title: widget.editing != null ? 'Edit Period' : 'Log Period'),
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 24, 32, 8),
           child: _PLStepper(current: _step),
@@ -1383,6 +1480,8 @@ class _PeriodLogScreenState extends State<PeriodLogScreen> {
 // ══════════════════════════════════════════════════════════════════════════════
 
 class _PLHeader extends StatelessWidget {
+  final String title;
+  const _PLHeader({this.title = 'Log Period'});
   @override
   Widget build(BuildContext context) => Container(
         decoration: const BoxDecoration(
@@ -1401,8 +1500,8 @@ class _PLHeader extends StatelessWidget {
                 child: const Icon(Icons.arrow_back, color: Colors.white, size: 22),
               ),
               const SizedBox(width: 14),
-              const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Log Period', style: TextStyle(fontSize: 20,
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: TextStyle(fontSize: 20,
                     fontWeight: FontWeight.w700, color: Colors.white)),
                 SizedBox(height: 2),
                 Text('Track your menstrual cycle',
@@ -1745,7 +1844,9 @@ class _EventRow extends StatelessWidget {
 /// fabricated per-day colors), and a "Cycle: N days" chip.
 class _RecentPeriodCard extends StatelessWidget {
   final _PeriodEntry entry;
-  const _RecentPeriodCard({required this.entry});
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+  const _RecentPeriodCard({required this.entry, this.onEdit, this.onDelete});
 
   @override
   Widget build(BuildContext context) {
@@ -1770,6 +1871,21 @@ class _RecentPeriodCard extends StatelessWidget {
           Expanded(child: Text(label, style: TextStyle(fontSize: 14.5,
               fontWeight: FontWeight.w800, color: AppColors.textDark))),
           Text(tag, style: TextStyle(fontSize: 12, color: AppColors.textMedium)),
+          if (onEdit != null || onDelete != null)
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_vert, size: 20, color: AppColors.textMedium),
+              padding: EdgeInsets.zero,
+              onSelected: (v) {
+                if (v == 'edit') onEdit?.call();
+                if (v == 'delete') onDelete?.call();
+              },
+              itemBuilder: (_) => [
+                if (onEdit != null)
+                  const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                if (onDelete != null)
+                  const PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ],
+            ),
         ]),
         const SizedBox(height: 12),
         ClipRRect(
