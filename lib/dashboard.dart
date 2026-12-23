@@ -14,6 +14,7 @@ import 'tool_card.dart';
 import 'rppg_capture_screen.dart';
 import 'wellness_popup.dart';
 import 'subscription_service.dart';
+import 'weekly_tools.dart' show syncToolLogsFromServer;
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -213,8 +214,10 @@ class _DashboardScreenState extends State<DashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // No periodic UI rebuilds; refresh happens on load events and whenever
-    // the app returns to the foreground (didChangeAppLifecycleState).
+    // Keep recurring tool cooldowns accurate while the dashboard stays open.
+    _toolTicker = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
     // FIX: the backend runs on Render's free tier, which spins the service
     // down after ~15 minutes of inactivity. Cold starts take 30-60+
     // seconds, and the burst of requests fired below (today-status,
@@ -426,11 +429,12 @@ class _DashboardScreenState extends State<DashboardScreen>
           _moodToday ??= latest;
         }
 
-        // Mood card priority per guide §8: mood_valence → mood_check_valence
-        // → phq4_total → affect_valence. mood_check_valence is already held
-        // in _moodCheckValence; only replace it when the server supplies the
-        // higher-priority mood_valence.
-        final moodValence = _numFrom(todayMood?['mood_valence']);
+        // Only explicit Mood Check fields contain the 1–9 valence scale.
+        // `mood_valence` is ambiguous in older API responses (it could be a
+        // PHQ-4 or legacy affect value), so use the selected summary/history
+        // record and let the tile handle PHQ-4 and affect fallbacks separately.
+        final moodValence = _numFrom(_moodToday?['moodCheckValence']) ??
+            _numFrom(_moodToday?['mood_check_valence']);
         if (moodValence != null) _moodCheckValence = moodValence;
 
         // Chronic Stress card falls back to todaySummary.mood_chronic_stress.
@@ -652,6 +656,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   Future<void> _loadToolsCompletion() async {
+    await syncToolLogsFromServer();
     final prefs = await SharedPreferences.getInstance();
     final now = DateTime.now();
 

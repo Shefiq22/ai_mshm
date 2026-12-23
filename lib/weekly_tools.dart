@@ -91,7 +91,7 @@ Future<DateTime?> _lastCompletedAt(String tool) async {
 /// a check-in done on web (or another device) starts the cooldown here too.
 /// Server tool names differ from local ones: 'affect' is stored locally as
 /// 'mood'. Newest timestamp wins — a local write is never clobbered.
-Future<void> _syncToolLogsFromServer() async {
+Future<void> syncToolLogsFromServer() async {
   try {
     final res = await ApiService.getMoodToolLogs();
     if (!ApiService.isSuccess(res)) return;
@@ -774,7 +774,7 @@ class _ContinuousToolsScreenState extends State<ContinuousToolsScreen> {
 
   Future<void> _loadAll() async {
     // Sync server timestamps first so the cooldown reads below see them.
-    await _syncToolLogsFromServer();
+    await syncToolLogsFromServer();
     await Future.wait([_loadMoodCooldown(), _loadFocusCooldown()]);
   }
 
@@ -3013,6 +3013,7 @@ class _AffectGridScreenState extends State<AffectGridScreen> {
         valence: ((_valence / 9.0) * 2 + 1).round().clamp(1, 3),
         arousal: ((_arousal / 9.0) * 2 + 1).round().clamp(1, 3),
         logDate: ApiService.todayIso,
+        moodCheckValence: _valence.round(),
       );
       if (!mounted) return;
 

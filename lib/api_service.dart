@@ -1113,10 +1113,12 @@ class ApiService {
     required int valence,
     required int arousal,
     required String logDate,
+    int? moodCheckValence,
   }) async =>
       _decode(await _authedPost('/mood/log/affect', {
         'affect_valence': valence,
         'affect_arousal': arousal,
+        if (moodCheckValence != null) 'mood_check_valence': moodCheckValence,
         'log_date': logDate,
       }));
 
