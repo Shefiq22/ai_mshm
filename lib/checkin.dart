@@ -12,8 +12,10 @@ import 'api_service.dart';
 class _Window {
   static int get _h => DateTime.now().hour;
   static bool get isMorningOpen => _h >= 5 && _h < 12;
-  static bool get isEveningOpen => _h >= 12 || _h < 5;
-  static bool get isLateNight => _h >= 0 && _h < 5;
+  // Backend _checkin_window_error is authoritative: evening is 12:00–23:59
+  // server-local. The old `_h < 5` clause showed the form as openable late
+  // night, but every write was rejected with 403 anyway.
+  static bool get isEveningOpen => _h >= 12;
 
   static String morningLockReason(String status) {
     if (status == 'complete') {
@@ -37,9 +39,6 @@ class _Window {
     }
     if (status == 'missed') {
       return 'Evening window has closed. Keep going tomorrow!';
-    }
-    if (_h >= 0 && _h < 5) {
-      return 'Late night: Complete yesterday\'s evening check-in.';
     }
     if (_h < 12) {
       return 'Evening check-in opens at 12:00 PM (noon).';

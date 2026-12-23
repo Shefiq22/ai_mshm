@@ -91,6 +91,10 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   double? _latestRmssd;
   DateTime? _latestRmssdAt;
+  // Measure HRV "done" state — mirrors web DashboardScreen: done when
+  // today-summary's rppg block has a captured_at (i.e. a session today),
+  // not merely any session in the last 24h.
+  bool _hrvDoneToday = false;
 
   // ── tool completion flags ────────────────────────────────────────────────
   bool _mfgDone = false;
@@ -438,6 +442,8 @@ class _DashboardScreenState extends State<DashboardScreen>
         // priority the web dashboard uses before falling back to rppg/checkin.
         final hrvBlock = todayData?['hrv'];
         _todayHrvRmssd = hrvBlock is Map ? _numFrom(hrvBlock['rmssd']) : null;
+        _hrvDoneToday =
+            todayRppg is Map && todayRppg['captured_at'] != null;
 
         _moodSeverity = null;
         if (ApiService.isSuccess(moodPredResult)) {
@@ -2414,9 +2420,7 @@ class _DashboardScreenState extends State<DashboardScreen>
         subtitle: _latestRmssd != null
             ? 'Last RMSSD ${_latestRmssd!.toStringAsFixed(0)} ms'
             : 'Capture heart rate variability',
-        done: _latestRmssd != null &&
-            _latestRmssdAt != null &&
-            DateTime.now().difference(_latestRmssdAt!).inHours < 24,
+        done: _hrvDoneToday,
         onTap: _openHrvCapture,
       ),
       row(
