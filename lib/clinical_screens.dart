@@ -25,6 +25,9 @@ class _LabUploadState extends State<LabUploadScreen>
     'Fasting Insulin (μIU/mL)': TextEditingController(),
     'HbA1c (%)': TextEditingController(),
     'TSH (mIU/L)': TextEditingController(),
+    'Progesterone (ng/mL)': TextEditingController(),
+    'Prolactin (ng/mL)': TextEditingController(),
+    'Oestradiol (pg/mL)': TextEditingController(),
   };
 
   // API field key mapping: display label → snake_case backend key
@@ -39,6 +42,9 @@ class _LabUploadState extends State<LabUploadScreen>
     'Fasting Insulin (μIU/mL)': 'fasting_insulin',
     'HbA1c (%)': 'hba1c',
     'TSH (mIU/L)': 'tsh',
+    'Progesterone (ng/mL)': 'progesterone',
+    'Prolactin (ng/mL)': 'prolactin',
+    'Oestradiol (pg/mL)': 'estradiol',
   };
   static final Map<String, String> _labelsByApiKey = {
     for (final e in _apiKeys.entries) e.value: e.key,
@@ -1072,6 +1078,27 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
     },
     {'name': 'HbA1c', 'value': null, 'unit': '%', 'date': null, 'ok': false},
     {'name': 'TSH', 'value': null, 'unit': 'mIU/L', 'date': null, 'ok': false},
+    {
+      'name': 'Progesterone',
+      'value': null,
+      'unit': 'ng/mL',
+      'date': null,
+      'ok': false
+    },
+    {
+      'name': 'Prolactin',
+      'value': null,
+      'unit': 'ng/mL',
+      'date': null,
+      'ok': false
+    },
+    {
+      'name': 'Oestradiol',
+      'value': null,
+      'unit': 'pg/mL',
+      'date': null,
+      'ok': false
+    },
   ];
 
   bool _loading = true;
@@ -1087,7 +1114,8 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
     try {
       // GET /direct/lab-results/ — saved panels store biomarkers under
       // `values` with the supported API keys (lh, fsh, amh, testosterone,
-      // dheas, glucose, fasting_insulin, hba1c, tsh).
+      // dheas, glucose, fasting_insulin, hba1c, tsh, progesterone,
+      // prolactin, estradiol).
       final result = await ApiService.getLabResults();
       if (!mounted) return;
       if (ApiService.isSuccess(result)) {
@@ -1119,6 +1147,9 @@ class _ClinicalStatusState extends State<ClinicalStatusScreen> {
           'Fasting Insulin': 'fasting_insulin',
           'HbA1c': 'hba1c',
           'TSH': 'tsh',
+          'Progesterone': 'progesterone',
+          'Prolactin': 'prolactin',
+          'Oestradiol': 'estradiol',
         };
         setState(() {
           for (final m in _biomarkers) {

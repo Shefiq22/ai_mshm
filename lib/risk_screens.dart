@@ -1862,6 +1862,21 @@ class _ReferralMainScreenState extends State<_ReferralMainScreen> {
       final b = _rangeBadge(tsh, 0.4, 4.0, veryHigh: 10);
       out.add(('TSH', _fmt(tsh, 'mIU/L'), b.$1, b.$2));
     }
+    final prog = _lab('progesterone');
+    if (prog != null) {
+      final b = _rangeBadge(prog, 1.0, 15);
+      out.add(('Progesterone', _fmt(prog, 'ng/mL'), b.$1, b.$2));
+    }
+    final pro = _lab('prolactin');
+    if (pro != null) {
+      final b = _rangeBadge(pro, 1.0, 13, veryHigh: 100);
+      out.add(('Prolactin', _fmt(pro, 'ng/mL'), b.$1, b.$2));
+    }
+    final e2 = _lab('estradiol');
+    if (e2 != null) {
+      final b = _rangeBadge(e2, 50, 140);
+      out.add(('Oestradiol', _fmt(e2, 'pg/mL', 0), b.$1, b.$2));
+    }
 
     final loc = (_agg?['mean_cycle_len'] as num?)?.toDouble();
     if (loc != null) {
@@ -2485,6 +2500,9 @@ class _ClinicalSummaryState extends State<_ClinicalSummaryPage> {
       _labCell('Free Testosterone', _lab('testosterone'), 'pg/mL', 0.1, 6.4),
       _labCell('DHEAS', _lab('dheas'), 'µg/dL', 35, 430, 0),
       _labCell('TSH', _lab('tsh'), 'mIU/L', 0.4, 4.0),
+      _labCell('Progesterone', _lab('progesterone'), 'ng/mL', 1.0, 15),
+      _labCell('Prolactin', _lab('prolactin'), 'ng/mL', 1.0, 13),
+      _labCell('Oestradiol', _lab('estradiol'), 'pg/mL', 50, 140, 0),
     ];
     final lhFsh = _lhFsh;
     if (lhFsh != null) {
