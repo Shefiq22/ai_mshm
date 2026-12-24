@@ -49,7 +49,30 @@ bool _paywallOpen = false;
 /// of the session; the flag resets when the subscription becomes active
 /// again (post-payment) or the session is cleared (logout).
 bool _paywallSuppressed = false;
+bool _sessionRedirectQueued = false;
 SubscriptionStatus? _lastSubStatus;
+
+void _handleSessionExpired() {
+  if (_sessionRedirectQueued) return;
+  _sessionRedirectQueued = true;
+  unawaited(SubscriptionService.instance.clear());
+  ReminderService.stop();
+  unawaited(ReminderService.cancelAll());
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final navigator = appNavigatorKey.currentState;
+    final context = appNavigatorKey.currentContext;
+    if (navigator == null) {
+      _sessionRedirectQueued = false;
+      return;
+    }
+    if (context != null) {
+      try {
+        NotificationsProvider.of(context).clearAll();
+      } catch (_) {}
+    }
+    navigator.pushNamedAndRemoveUntil(AppRoutes.login, (_) => false);
+  });
+}
 
 void _onSubscriptionStatusChanged() {
   final s = SubscriptionService.instance.status;
@@ -90,6 +113,8 @@ void _handleSubscriptionInactive(Map<String, dynamic> body) {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   ApiService.onSubscriptionInactive = _handleSubscriptionInactive;
+  ApiService.onSessionExpired = _handleSessionExpired;
+  ApiService.onSessionRestored = () => _sessionRedirectQueued = false;
   SubscriptionService.instance.addListener(_onSubscriptionStatusChanged);
   // Restore the saved theme before first frame so there's no light flash.
   final prefs = await SharedPreferences.getInstance();

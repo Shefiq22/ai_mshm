@@ -68,16 +68,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadUserProfile() async {
+    void applyProfile(Map<String, dynamic> data) {
+      if (!mounted) return;
+      setState(() {
+        _fullName = (data['full_name'] as String?) ?? _fullName;
+        _email = (data['email'] as String?) ?? _email;
+        _role = (data['role'] as String?) ?? _role;
+        _loadingProfile = false;
+      });
+    }
+
+    final cached = await ApiService.getCached('/auth/me/');
+    if (cached != null &&
+        ApiService.isSuccess(cached) &&
+        cached['data'] is Map) {
+      applyProfile(Map<String, dynamic>.from(cached['data'] as Map));
+    }
     try {
       final result = await ApiService.getMe();
       if (!mounted) return;
       if (ApiService.isSuccess(result)) {
         final data = (result['data'] as Map<String, dynamic>?) ?? {};
-        setState(() {
-          _fullName = (data['full_name'] as String?) ?? '';
-          _email = (data['email'] as String?) ?? '';
-          _role = (data['role'] as String?) ?? 'patient';
-        });
+        if (data.isNotEmpty) applyProfile(data);
       }
     } catch (_) {
     } finally {
@@ -86,24 +98,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadHcc() async {
+    final cached = await ApiService.getCached('/onboarding/profile/');
+    if (cached != null &&
+        ApiService.isSuccess(cached) &&
+        cached['data'] is Map) {
+      _applyOnboardingProfile(Map<String, dynamic>.from(cached['data'] as Map));
+    }
     try {
       final result = await ApiService.getOnboardingProfile();
       if (!mounted) return;
-      if (ApiService.isSuccess(result)) {
+      if (ApiService.isSuccess(result) && result['data'] is Map) {
         final data = (result['data'] as Map<String, dynamic>?) ?? {};
-        final hcc = data['registered_hcc_detail'] as Map<String, dynamic>?;
-        final fmc = data['escalation_fmc_detail'] as Map<String, dynamic>?;
-        setState(() {
-          _onboarding = Map<String, dynamic>.from(data);
-          _hccName = (hcc?['name'] as String?) ?? '';
-          _hccLga = (hcc?['lga'] as String?) ?? '';
-          _fmcName = (fmc?['name'] as String?) ?? '';
-        });
+        if (data.isNotEmpty) _applyOnboardingProfile(data);
       }
     } catch (_) {
     } finally {
       if (mounted) setState(() => _loadingHcc = false);
     }
+  }
+
+  void _applyOnboardingProfile(Map<String, dynamic> data) {
+    if (!mounted || data.isEmpty) return;
+    final hcc = data['registered_hcc_detail'] as Map<String, dynamic>?;
+    final fmc = data['escalation_fmc_detail'] as Map<String, dynamic>?;
+    setState(() {
+      _onboarding = Map<String, dynamic>.from(data);
+      _hccName = (hcc?['name'] as String?) ?? _hccName;
+      _hccLga = (hcc?['lga'] as String?) ?? _hccLga;
+      _fmcName = (fmc?['name'] as String?) ?? _fmcName;
+      _loadingHcc = false;
+    });
   }
 
   String get _initials {
@@ -804,27 +828,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
     const faqs = <Map<String, String>>[
       {
         'q': 'What is AIMHER?',
-        'a': 'AIMHER is a clinical-grade health monitoring app that uses your check-ins, cycle data, and camera-based rPPG sensing to estimate health risks and give personalised insights.'
+        'a':
+            'AIMHER is a clinical-grade health monitoring app that uses your check-ins, cycle data, and camera-based rPPG sensing to estimate health risks and give personalised insights.'
       },
       {
         'q': 'How do morning and evening check-ins work?',
-        'a': 'Morning check-in opens at 5 AM and evening check-in in the evening. Each guides you through a short questionnaire about symptoms, mood, sleep, and reproductive health. Your answers update your risk scores.'
+        'a':
+            'Morning check-in opens at 5 AM and evening check-in in the evening. Each guides you through a short questionnaire about symptoms, mood, sleep, and reproductive health. Your answers update your risk scores.'
       },
       {
         'q': 'What is rPPG heart-rate measurement?',
-        'a': 'rPPG (remote photoplethysmography) estimates heart rate and HRV from your face using the camera. Find it under Measure HRV / rPPG. Ensure good lighting and hold the phone steady for 2 minutes.'
+        'a':
+            'rPPG (remote photoplethysmography) estimates heart rate and HRV from your face using the camera. Find it under Measure HRV / rPPG. Ensure good lighting and hold the phone steady for 2 minutes.'
       },
       {
         'q': 'How accurate are the risk scores?',
-        'a': 'Risk scores are AI estimates based on the data you provide — they are screening tools, not diagnoses. Always consult a healthcare provider for medical decisions.'
+        'a':
+            'Risk scores are AI estimates based on the data you provide — they are screening tools, not diagnoses. Always consult a healthcare provider for medical decisions.'
       },
       {
         'q': 'I forgot my password. What do I do?',
-        'a': 'Tap "Forgot Password?" on the login screen to receive a reset link by email.'
+        'a':
+            'Tap "Forgot Password?" on the login screen to receive a reset link by email.'
       },
       {
         'q': 'How do I delete my account or export my data?',
-        'a': 'Go to Profile → Privacy & Data to request a data export or delete your account.'
+        'a':
+            'Go to Profile → Privacy & Data to request a data export or delete your account.'
       },
     ];
 
@@ -843,7 +873,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
               child: Column(children: [
                 Container(
-                  width: 40, height: 4,
+                  width: 40,
+                  height: 4,
                   decoration: BoxDecoration(
                     color: AppColors.cardBorder,
                     borderRadius: BorderRadius.circular(2),
@@ -862,8 +893,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 controller: scrollCtrl,
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                 itemCount: faqs.length,
-                separatorBuilder: (_, __) =>
-                    const SizedBox(height: 12),
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
                 itemBuilder: (_, i) => Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -880,8 +910,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               color: AppColors.textDark)),
                       const SizedBox(height: 6),
                       Text(faqs[i]['a']!,
-                          style: AppTextStyles.smallText
-                              .copyWith(height: 1.4)),
+                          style: AppTextStyles.smallText.copyWith(height: 1.4)),
                     ],
                   ),
                 ),
@@ -910,11 +939,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           maxLines: 4,
           maxLength: 1000,
           decoration: InputDecoration(
-            hintText: 'Tell us what worked, what didn\'t, or what you\'d like to see…',
-            hintStyle: AppTextStyles.inputText
-                .copyWith(color: AppColors.textHint),
-            border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10)),
+            hintText:
+                'Tell us what worked, what didn\'t, or what you\'d like to see…',
+            hintStyle:
+                AppTextStyles.inputText.copyWith(color: AppColors.textHint),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
           ),
         ),
         actions: [

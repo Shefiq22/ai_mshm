@@ -26,34 +26,30 @@ class ApiService {
   static const _storage = FlutterSecureStorage();
   static const _kAccess = 'access_token';
   static const _kRefresh = 'refresh_token';
-  static const _kSessionStarted = 'session_started_at';
-
-  /// A signed-in session (and therefore notifications) lasts at most 3 days,
-  /// regardless of how long the refresh token itself remains valid.
-  static const Duration sessionMaxAge = Duration(days: 3);
+  static const _kActiveCacheAccount = 'active_cache_account';
+  static const _kApiCacheIndex = 'api_cache_index';
+  static int _sessionGeneration = 0;
 
   static Future<String?> getAccessToken() async => _storage.read(key: _kAccess);
   static Future<String?> getRefreshToken() async =>
       _storage.read(key: _kRefresh);
 
-  static Future<DateTime?> getSessionStartedAt() async {
-    final raw = await _storage.read(key: _kSessionStarted);
-    return raw == null ? null : DateTime.tryParse(raw);
-  }
-
   static Future<void> _saveTokens(String access, String refresh) async {
     await _storage.write(key: _kAccess, value: access);
     await _storage.write(key: _kRefresh, value: refresh);
-    // Recorded only on a fresh login — token refreshes must NOT extend the
-    // 3-day session window.
-    await _storage.write(
-        key: _kSessionStarted, value: DateTime.now().toUtc().toIso8601String());
   }
 
-  static Future<void> clearTokens() async {
+  static void Function()? onSessionExpired;
+  static void Function()? onSessionRestored;
+
+  static Future<void> clearTokens({bool notifySessionExpired = false}) async {
+    // In-flight requests/refreshes from the signed-out account must not write
+    // credentials or cached responses back after logout/account switching.
+    _sessionGeneration++;
     disconnectSocket();
     await _storage.deleteAll();
     await _clearAccountScopedPrefs();
+    if (notifySessionExpired) onSessionExpired?.call();
   }
 
   /// Removes per-account completion state that the tools screens and dashboard
@@ -74,33 +70,33 @@ class ApiService {
       'mood_check_today',
       'male_hair_pattern_history',
       'hrv_history',
+      'user_sex',
     ]) {
       await prefs.remove(key);
     }
   }
 
-  /// True only while a valid token exists AND the session is younger than
-  /// [sessionMaxAge]. After 3 days the user is treated as signed out and must
-  /// log in again (which also re-enables notifications).
+  /// Whether local credentials are available. This is only a fast local
+  /// signal; [ensureSessionValid] checks expiry through the backend refresh
+  /// contract before startup is treated as fully restored.
   static Future<bool> get isLoggedIn async {
-    if (await getAccessToken() == null) return false;
-    final started = await getSessionStartedAt();
-    if (started == null) {
-      // Legacy install: start the 3-day clock now instead of forcing an
-      // immediate re-login for users who were already signed in.
-      await _storage.write(
-          key: _kSessionStarted,
-          value: DateTime.now().toUtc().toIso8601String());
-      return true;
-    }
-    return DateTime.now().toUtc().difference(started) < sessionMaxAge;
+    return await getAccessToken() != null || await getRefreshToken() != null;
   }
 
-  /// Clears the local session once it has aged past [sessionMaxAge].
-  /// Returns true when the session is still valid.
+  /// Validate the access credential using the backend's refresh contract.
+  /// A transient network/backend failure preserves the local session for
+  /// offline use; an explicit refresh rejection clears it.
   static Future<bool> ensureSessionValid() async {
-    if (await isLoggedIn) return true;
-    if (await getAccessToken() != null) await clearTokens();
+    final access = await getAccessToken();
+    final refresh = await getRefreshToken();
+    if (access == null && refresh == null) return false;
+    if (access != null && !_jwtExpired(access)) return true;
+    final outcome = await refreshSession();
+    if (outcome == _RefreshOutcome.success ||
+        outcome == _RefreshOutcome.transient) {
+      return true;
+    }
+    await clearTokens();
     return false;
   }
 
@@ -116,7 +112,7 @@ class ApiService {
     }
     return {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer $token',
+      if (token != null) 'Authorization': 'Bearer $token',
     };
   }
 
@@ -289,7 +285,11 @@ class ApiService {
     Future<http.Response> Function() request, {
     int maxAttempts = 3,
   }) async {
+    final sessionGeneration = _sessionGeneration;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (sessionGeneration != _sessionGeneration) {
+        return http.Response('{}', 401);
+      }
       try {
         return await request();
       } catch (e) {
@@ -314,31 +314,180 @@ class ApiService {
   // each duplicate is another queued request on the single-worker backend.
   static final Map<String, Future<http.Response>> _getInFlight = {};
 
-  static Future<http.Response> _authedGet(String path) {
-    final inFlight = _getInFlight[path];
+  static bool _isCacheableGet(String path) => const [
+        '/auth/me/',
+        '/onboarding/profile/',
+        '/checkin/today/',
+        '/checkin/summary/',
+        '/dashboard/today-summary/',
+        '/predictions/comprehensive/',
+        '/predictions/pcos/',
+        '/predictions/latest/',
+        '/mood/history',
+        '/mood/predictions/latest',
+      ].any(path.startsWith);
+
+  static String _cacheKey(String account, String path) =>
+      'api_cache_${base64Url.encode(utf8.encode('$account\n$path'))}';
+
+  static Future<String?> _activeCacheAccount() =>
+      _storage.read(key: _kActiveCacheAccount);
+
+  static Future<void> _activateCacheAccount(Map<String, dynamic> user) async {
+    final identity = user['unique_id'] ?? user['id'] ?? user['email'];
+    if (identity == null || identity.toString().trim().isEmpty) return;
+    final account = identity.toString().trim().toLowerCase();
+    final previous = await _activeCacheAccount();
+    if (previous != account) await _clearApiCache();
+    await _storage.write(key: _kActiveCacheAccount, value: account);
+  }
+
+  static Future<void> _clearApiCache() async {
+    final rawIndex = await _storage.read(key: _kApiCacheIndex);
+    if (rawIndex != null) {
+      try {
+        final keys = (jsonDecode(rawIndex) as List).whereType<String>();
+        for (final key in keys) {
+          await _storage.delete(key: key);
+        }
+      } catch (_) {
+        // A corrupt index must not prevent the user from logging out.
+      }
+    }
+    await _storage.delete(key: _kApiCacheIndex);
+  }
+
+  static Future<void> _writeApiCache(
+      String path, String account, http.Response response) async {
+    if (!_isCacheableGet(path) ||
+        response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        response.bodyBytes.length > 128 * 1024) {
+      return;
+    }
+    if (await _activeCacheAccount() != account) return;
+    final key = _cacheKey(account, path);
+    await _storage.write(key: key, value: response.body);
+    final rawIndex = await _storage.read(key: _kApiCacheIndex);
+    final keys = <String>{};
+    if (rawIndex != null) {
+      try {
+        keys.addAll((jsonDecode(rawIndex) as List).whereType<String>());
+      } catch (_) {}
+    }
+    keys.add(key);
+    await _storage.write(
+        key: _kApiCacheIndex, value: jsonEncode(keys.toList()));
+  }
+
+  static Future<http.Response?> _readApiCache(
+      String path, String? account) async {
+    if (account == null || !_isCacheableGet(path) || !await isLoggedIn) {
+      return null;
+    }
+    final body = await _storage.read(key: _cacheKey(account, path));
+    if (body == null || body.isEmpty) return null;
+    try {
+      if (jsonDecode(body) is! Map<String, dynamic>) return null;
+    } catch (_) {
+      return null;
+    }
+    return http.Response(body, 200, headers: const {
+      'content-type': 'application/json; charset=utf-8',
+      'x-aimher-cache': 'last-known-good',
+    });
+  }
+
+  /// Reads an encrypted last-known-good response without making a network
+  /// request. Screens use this only for immediate restoration, then refresh.
+  static Future<Map<String, dynamic>?> getCached(String path) async {
+    try {
+      final response = await _readApiCache(path, await _activeCacheAccount());
+      return response == null ? null : _decode(response);
+    } catch (e) {
+      debugPrint('>>> secure cache read failed (${path.split('?').first})');
+      return null;
+    }
+  }
+
+  static Future<http.Response> _authedGetWithCache(
+      String path, String? account) async {
+    final generation = _sessionGeneration;
+    try {
+      final response = await _authedGetOnce(path);
+      if (generation != _sessionGeneration) {
+        return http.Response('{}', 401);
+      }
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          account != null) {
+        await _writeApiCache(path, account, response);
+      } else if (response.statusCode >= 500 ||
+          response.headers['x-aimher-auth-transient'] == 'true') {
+        final cached = await _readApiCache(path, account);
+        if (cached != null) {
+          debugPrint('>>> secure cache fallback (${path.split('?').first})');
+          return cached;
+        }
+      }
+      return response;
+    } catch (e, stack) {
+      if (generation != _sessionGeneration) {
+        return http.Response('{}', 401);
+      }
+      final cached = await _readApiCache(path, account);
+      if (cached != null) {
+        debugPrint(
+            '>>> secure cache fallback after network failure (${path.split('?').first})');
+        return cached;
+      }
+      Error.throwWithStackTrace(e, stack);
+    }
+  }
+
+  static Future<http.Response> _authedGet(String path) async {
+    final account = await _activeCacheAccount();
+    final requestKey = '${account ?? 'no-account'}::$path';
+    final inFlight = _getInFlight[requestKey];
     if (inFlight != null) return inFlight;
-    final f = _authedGetOnce(path);
-    _getInFlight[path] = f;
-    return f.whenComplete(() => _getInFlight.remove(path));
+    final request = _authedGetWithCache(path, account);
+    _getInFlight[requestKey] = request;
+    return request.whenComplete(() {
+      if (identical(_getInFlight[requestKey], request)) {
+        _getInFlight.remove(requestKey);
+      }
+    });
   }
 
   static Future<http.Response> _authedGetOnce(String path) =>
       _withRetry(() async {
+        final generation = _sessionGeneration;
         var h = await _authHeaders();
         var r = await http
             .get(Uri.parse('$_base$path'), headers: h)
             .timeout(_timeout);
+        if (generation != _sessionGeneration) return http.Response('{}', 401);
+        var refreshTransient = false;
         if (r.statusCode == 401) {
           final outcome = await refreshSession();
+          if (generation != _sessionGeneration) return http.Response('{}', 401);
           if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .get(Uri.parse('$_base$path'), headers: h)
                 .timeout(_timeout);
           } else if (outcome == _RefreshOutcome.revoked) {
-            await clearTokens();
+            await clearTokens(notifySessionExpired: true);
+          } else {
+            refreshTransient = true;
           }
           // transient: keep the saved session; surface the 401 to the caller
+        }
+        if (r.statusCode == 401 && refreshTransient) {
+          return http.Response(r.body, r.statusCode, headers: {
+            ...r.headers,
+            'x-aimher-auth-transient': 'true',
+          });
         }
         return r;
       });
@@ -346,12 +495,15 @@ class ApiService {
   static Future<http.Response> _authedPost(
           String path, Map<String, dynamic> body) =>
       _withRetry(() async {
+        final generation = _sessionGeneration;
         var h = await _authHeaders();
         var r = await http
             .post(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
+        if (generation != _sessionGeneration) return http.Response('{}', 401);
         if (r.statusCode == 401) {
           final outcome = await refreshSession();
+          if (generation != _sessionGeneration) return http.Response('{}', 401);
           if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
@@ -359,7 +511,7 @@ class ApiService {
                     headers: h, body: jsonEncode(body))
                 .timeout(_timeout);
           } else if (outcome == _RefreshOutcome.revoked) {
-            await clearTokens();
+            await clearTokens(notifySessionExpired: true);
           }
         }
         return r;
@@ -368,12 +520,15 @@ class ApiService {
   static Future<http.Response> _authedPatch(
           String path, Map<String, dynamic> body) =>
       _withRetry(() async {
+        final generation = _sessionGeneration;
         var h = await _authHeaders();
         var r = await http
             .patch(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
+        if (generation != _sessionGeneration) return http.Response('{}', 401);
         if (r.statusCode == 401) {
           final outcome = await refreshSession();
+          if (generation != _sessionGeneration) return http.Response('{}', 401);
           if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
@@ -381,7 +536,7 @@ class ApiService {
                     headers: h, body: jsonEncode(body))
                 .timeout(_timeout);
           } else if (outcome == _RefreshOutcome.revoked) {
-            await clearTokens();
+            await clearTokens(notifySessionExpired: true);
           }
         }
         return r;
@@ -390,12 +545,15 @@ class ApiService {
   static Future<http.Response> _authedPut(
           String path, Map<String, dynamic> body) =>
       _withRetry(() async {
+        final generation = _sessionGeneration;
         var h = await _authHeaders();
         var r = await http
             .put(Uri.parse('$_base$path'), headers: h, body: jsonEncode(body))
             .timeout(_timeout);
+        if (generation != _sessionGeneration) return http.Response('{}', 401);
         if (r.statusCode == 401) {
           final outcome = await refreshSession();
+          if (generation != _sessionGeneration) return http.Response('{}', 401);
           if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
@@ -403,7 +561,7 @@ class ApiService {
                     headers: h, body: jsonEncode(body))
                 .timeout(_timeout);
           } else if (outcome == _RefreshOutcome.revoked) {
-            await clearTokens();
+            await clearTokens(notifySessionExpired: true);
           }
         }
         return r;
@@ -411,19 +569,22 @@ class ApiService {
 
   static Future<http.Response> _authedDelete(String path) =>
       _withRetry(() async {
+        final generation = _sessionGeneration;
         var h = await _authHeaders();
         var r = await http
             .delete(Uri.parse('$_base$path'), headers: h)
             .timeout(_timeout);
+        if (generation != _sessionGeneration) return http.Response('{}', 401);
         if (r.statusCode == 401) {
           final outcome = await refreshSession();
+          if (generation != _sessionGeneration) return http.Response('{}', 401);
           if (outcome == _RefreshOutcome.success) {
             h = await _authHeaders();
             r = await http
                 .delete(Uri.parse('$_base$path'), headers: h)
                 .timeout(_timeout);
           } else if (outcome == _RefreshOutcome.revoked) {
-            await clearTokens();
+            await clearTokens(notifySessionExpired: true);
           }
         }
         return r;
@@ -454,7 +615,7 @@ class ApiService {
           }),
         )
         .timeout(_timeout);
-    debugPrint('>>> register: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
+    debugPrint('>>> register: ${r.statusCode}');
     return _decode(r);
   }
 
@@ -482,11 +643,25 @@ class ApiService {
           body: jsonEncode(body),
         )
         .timeout(_timeout);
-    debugPrint('>>> login: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
+    debugPrint('>>> login: ${r.statusCode}');
     final decoded = _decode(r);
     if (r.statusCode == 200 && isSuccess(decoded)) {
       final data = decoded['data'] as Map<String, dynamic>;
+      final user = data['user'];
+      if (user is Map) {
+        final profile = Map<String, dynamic>.from(user);
+        await _activateCacheAccount(profile);
+        final account = await _activeCacheAccount();
+        if (account != null) {
+          await _writeApiCache(
+            '/auth/me/',
+            account,
+            http.Response(jsonEncode({'success': true, 'data': profile}), 200),
+          );
+        }
+      }
       await _saveTokens(data['access'] as String, data['refresh'] as String);
+      onSessionRestored?.call();
     }
     return decoded;
   }
@@ -510,6 +685,7 @@ class ApiService {
   }
 
   static Future<_RefreshOutcome> _doRefreshSession() async {
+    final generation = _sessionGeneration;
     final refresh = await getRefreshToken();
     if (refresh == null) return _RefreshOutcome.revoked;
     try {
@@ -522,6 +698,12 @@ class ApiService {
           .timeout(_timeout);
       if (r.statusCode == 200) {
         final decoded = jsonDecode(r.body) as Map<String, dynamic>;
+        // A logout or account switch may have happened while refresh was in
+        // flight. Never restore that old account's credentials afterward.
+        if (generation != _sessionGeneration ||
+            await getRefreshToken() != refresh) {
+          return _RefreshOutcome.transient;
+        }
         await _storage.write(key: _kAccess, value: decoded['access'] as String);
         // ROTATE_REFRESH_TOKENS returns a new refresh token — persist it or
         // the stored one is blacklisted and the NEXT refresh fails, forcing
@@ -531,6 +713,10 @@ class ApiService {
           await _storage.write(key: _kRefresh, value: newRefresh);
         }
         return _RefreshOutcome.success;
+      }
+      if (generation != _sessionGeneration ||
+          await getRefreshToken() != refresh) {
+        return _RefreshOutcome.transient;
       }
       if (r.statusCode >= 400 && r.statusCode < 500) {
         return _RefreshOutcome.revoked;
@@ -617,8 +803,17 @@ class ApiService {
   }
 
   /// GET /auth/me/
-  static Future<Map<String, dynamic>> getMe() async =>
-      _decode(await _authedGet('/auth/me/'));
+  static Future<Map<String, dynamic>> getMe() async {
+    final response = await _authedGet('/auth/me/');
+    final decoded = _decode(response);
+    if (isSuccess(decoded) && decoded['data'] is Map) {
+      await _activateCacheAccount(
+          Map<String, dynamic>.from(decoded['data'] as Map));
+      final account = await _activeCacheAccount();
+      if (account != null) await _writeApiCache('/auth/me/', account, response);
+    }
+    return decoded;
+  }
 
   /// PATCH /auth/me/
   static Future<Map<String, dynamic>> updateProfile(
@@ -799,7 +994,7 @@ class ApiService {
     if (asi != null) body['asi'] = asi;
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
     final r = await _authedPost('/rppg/session', body);
-    debugPrint('>>> logRppgSession: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
+    debugPrint('>>> logRppgSession: ${r.statusCode}');
     return _decode(r);
   }
 
@@ -883,9 +1078,8 @@ class ApiService {
       'session_type': sessionType,
     };
     if (sessionQuality != null) body['session_quality'] = sessionQuality;
-    if (kDebugMode) debugPrint('>>> logRppgV8Session body: $body');
     final r = await _authedPost('/rppg-v8/session', body);
-    debugPrint('>>> logRppgV8Session: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
+    debugPrint('>>> logRppgV8Session: ${r.statusCode}');
     return _decode(r);
   }
 
@@ -1077,7 +1271,7 @@ class ApiService {
 
   /// DELETE /menstrual/cycles/{id}
   static Future<Map<String, dynamic>> deleteMenstrualCycle(
-          String cycleId) async {
+      String cycleId) async {
     final r = await _authedDelete('/menstrual/cycles/$cycleId');
     debugPrint('>>> deleteMenstrualCycle: ${r.statusCode}');
     return _decode(r);
@@ -1136,7 +1330,6 @@ class ApiService {
       'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/focus', body);
-    if (kDebugMode) debugPrint('>>> POST /mood/log/focus body: $body');
     debugPrint(
         '>>> POST /mood/log/focus status: ${r.statusCode}${kDebugMode ? ' body: ${r.body}' : ''}');
     return _decode(r);
@@ -1154,7 +1347,6 @@ class ApiService {
       'log_date': logDate,
     };
     final r = await _authedPost('/mood/log/sleep', body);
-    if (kDebugMode) debugPrint('>>> POST /mood/log/sleep body: $body');
     debugPrint(
         '>>> POST /mood/log/sleep status: ${r.statusCode}${kDebugMode ? ' body: ${r.body}' : ''}');
     return _decode(r);
@@ -1416,30 +1608,36 @@ class ApiService {
       body['context'] = context;
     }
     final r = await _authedPost('/direct/lab-results/', body);
-    debugPrint('>>> saveLabResults: ${r.statusCode}${kDebugMode ? ' ${r.body}' : ''}');
+    debugPrint('>>> saveLabResults: ${r.statusCode}');
     return _decode(r);
   }
 
   /// POST /direct/lab-documents/ — multipart upload (PDF/JPG/PNG, ≤10 MB).
   /// Returns the document record incl. extracted_values for review.
-  static Future<Map<String, dynamic>> uploadLabDocument(
-      String filePath) async {
+  static Future<Map<String, dynamic>> uploadLabDocument(String filePath) async {
+    final generation = _sessionGeneration;
     Future<http.Response> send() async {
       final req = http.MultipartRequest(
           'POST', Uri.parse('$_base/direct/lab-documents/'));
-      req.headers['Authorization'] = 'Bearer ${await getAccessToken()}';
+      final token = await getAccessToken();
+      if (token != null) req.headers['Authorization'] = 'Bearer $token';
       req.files.add(await http.MultipartFile.fromPath('file', filePath));
       final streamed = await req.send().timeout(_timeout);
       return http.Response.fromStream(streamed);
     }
 
     var r = await send();
+    if (generation != _sessionGeneration)
+      return _decode(http.Response('{}', 401));
     if (r.statusCode == 401) {
       final outcome = await refreshSession();
+      if (generation != _sessionGeneration) {
+        return _decode(http.Response('{}', 401));
+      }
       if (outcome == _RefreshOutcome.success) {
         r = await send();
       } else if (outcome == _RefreshOutcome.revoked) {
-        await clearTokens();
+        await clearTokens(notifySessionExpired: true);
       }
     }
     debugPrint('>>> uploadLabDocument: ${r.statusCode}');
@@ -1519,9 +1717,7 @@ class ApiService {
     final res = await _decode(await _authedGet('/direct/emergency-hospitals/'));
     final data = res['data'];
     if (data is List) {
-      return data
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList();
+      return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
     }
     return const [];
   }

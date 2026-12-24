@@ -26,6 +26,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     with WidgetsBindingObserver {
   // ── today status ──────────────────────────────────────────────────────────
   bool _loadingToday = true;
+  bool _todayStatusLoaded = false;
   String _morningStatus = 'pending';
   String _eveningStatus = 'pending';
   int _streak = 0;
@@ -228,6 +229,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     // warming up before the real requests go out.
     ApiService.wakeUp();
     ApiService.connectSocket();
+    unawaited(_restoreCachedDashboard());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       WellnessTipPopup.start(context);
@@ -293,33 +295,162 @@ class _DashboardScreenState extends State<DashboardScreen>
   // ── loaders (unchanged data-fetching logic) ────────────────────────────────
 
   Future<void> _loadUserProfile() async {
+    final cached = await ApiService.getCached('/auth/me/');
+    if (cached != null &&
+        ApiService.isSuccess(cached) &&
+        cached['data'] is Map) {
+      _applyUserProfile(Map<String, dynamic>.from(cached['data'] as Map));
+    }
     try {
       final result = await ApiService.getMe();
       if (!mounted) return;
-      if (ApiService.isSuccess(result)) {
+      if (ApiService.isSuccess(result) && result['data'] is Map) {
         final data = (result['data'] as Map<String, dynamic>?) ?? {};
-        final gender = data['gender'] as String?;
-        if (gender != null && gender.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('user_sex', gender);
-          if (mounted) setState(() => _userSex = gender);
-        }
-        setState(() {
-          _userName = (data['full_name'] as String?) ?? '';
-          _uniqueId = (data['unique_id'] as String?) ?? '';
-        });
+        _applyUserProfile(data);
       }
     } catch (_) {}
   }
 
+  /// Restore encrypted last-known-good account data immediately, then let
+  /// the existing network loaders reconcile it in the background.
+  Future<void> _restoreCachedDashboard() async {
+    final cached = await Future.wait([
+      ApiService.getCached('/auth/me/'),
+      ApiService.getCached('/checkin/today/'),
+      ApiService.getCached('/dashboard/today-summary/'),
+      ApiService.getCached('/predictions/comprehensive/'),
+    ]);
+    if (!mounted) return;
+
+    final me = cached[0];
+    if (_userName.isEmpty &&
+        me != null &&
+        ApiService.isSuccess(me) &&
+        me['data'] is Map) {
+      _applyUserProfile(Map<String, dynamic>.from(me['data'] as Map));
+    }
+
+    final status = cached[1];
+    if (!_todayStatusLoaded &&
+        status != null &&
+        ApiService.isSuccess(status) &&
+        status['data'] is Map) {
+      final data = Map<String, dynamic>.from(status['data'] as Map);
+      if (data.isNotEmpty) {
+        final missed = data['missed_yesterday'];
+        setState(() {
+          _morningStatus = data['morning_status'] as String? ?? _morningStatus;
+          _eveningStatus = data['evening_status'] as String? ?? _eveningStatus;
+          _streak = (data['streak_days'] as num?)?.toInt() ?? _streak;
+          _completeness =
+              (data['completeness_pct'] as num?)?.toInt() ?? _completeness;
+          _missedYesterday =
+              missed == true || (missed is List && missed.isNotEmpty);
+          _loadingToday = false;
+        });
+      }
+    }
+
+    final summary = cached[2];
+    if (summary != null &&
+        ApiService.isSuccess(summary) &&
+        summary['data'] is Map) {
+      final data = Map<String, dynamic>.from(summary['data'] as Map);
+      final checkin = data['checkin'];
+      final mood = data['mood'];
+      final rppg = data['rppg'];
+      final hrv = data['hrv'];
+      setState(() {
+        if (_checkinSummary == null && checkin is Map && checkin.isNotEmpty) {
+          _checkinSummary = Map<String, dynamic>.from(checkin);
+        }
+        if (_moodToday == null && mood is Map && mood.isNotEmpty) {
+          _moodToday = Map<String, dynamic>.from(mood);
+        }
+        if (_todayHrvRmssd == null && hrv is Map) {
+          _todayHrvRmssd = _numFrom(hrv['rmssd']);
+        }
+        if (rppg is Map && rppg['captured_at'] != null) {
+          _hrvDoneToday = true;
+        }
+        _moodCheckValence ??= _numFrom(mood is Map
+            ? (mood['moodCheckValence'] ?? mood['mood_check_valence'])
+            : null);
+        _moodChronicStress ??= _numFrom(data['mood_chronic_stress']);
+      });
+    }
+
+    final prediction = cached[3];
+    if (_riskTier == 'pending' &&
+        prediction != null &&
+        ApiService.isSuccess(prediction) &&
+        prediction['data'] is Map) {
+      final data = Map<String, dynamic>.from(prediction['data'] as Map);
+      final rawScores =
+          data['unified_disease_scores'] ?? data['per_disease_scores'];
+      if (data.isNotEmpty) {
+        setState(() {
+          _finalRiskScore =
+              (data['final_risk_score'] as num?)?.toDouble() ?? _finalRiskScore;
+          _pcosSpecificScore =
+              (data['pcos_specific_score'] as num?)?.toDouble() ??
+                  _pcosSpecificScore;
+          _riskTier = data['risk_tier'] as String? ?? _riskTier;
+          _dataCompletenessPct =
+              (data['data_completeness_pct'] as num?)?.toInt() ??
+                  _dataCompletenessPct;
+          if (rawScores is Map && rawScores.isNotEmpty) {
+            _perDiseaseScores = rawScores.map((key, value) {
+              final score = value is num
+                  ? value.toDouble()
+                  : value is Map
+                      ? ((value['unified_score'] as num?)?.toDouble() ??
+                          (value['score'] as num?)?.toDouble() ??
+                          0.0)
+                      : 0.0;
+              return MapEntry(key.toString(), score);
+            });
+          }
+          _comprehensiveLastUpdated = DateTime.tryParse(
+              (data['computed_at'] ?? data['created_at'])?.toString() ?? '');
+          _loadingComprehensive = false;
+        });
+      }
+    }
+  }
+
+  void _applyUserProfile(Map<String, dynamic> data) {
+    if (!mounted || data.isEmpty) return;
+    final gender = data['gender'] as String?;
+    if (gender != null && gender.isNotEmpty) {
+      _userSex = gender;
+      unawaited(SharedPreferences.getInstance().then(
+        (prefs) => prefs.setString('user_sex', gender),
+      ));
+    }
+    setState(() {
+      final name = data['full_name'] as String?;
+      final uniqueId = data['unique_id'] as String?;
+      if (name != null && name.trim().isNotEmpty) _userName = name;
+      if (uniqueId != null && uniqueId.isNotEmpty) _uniqueId = uniqueId;
+    });
+  }
+
   Future<void> _loadTodayStatus() async {
-    setState(() => _loadingToday = true);
+    if (!_todayStatusLoaded) setState(() => _loadingToday = true);
     try {
       final result = await ApiService.getTodayStatus();
       if (!mounted) return;
+      if (!ApiService.isSuccess(result) || result['data'] is! Map) {
+        setState(() => _todayStatusError =
+            'Could not refresh check-in status. Pull down to retry.');
+        return;
+      }
       final data = (result['data'] as Map<String, dynamic>?) ?? {};
+      if (data.isEmpty) return;
       final missed = data['missed_yesterday'];
       setState(() {
+        _todayStatusLoaded = true;
         _morningStatus = data['morning_status'] as String? ?? 'pending';
         _eveningStatus = data['evening_status'] as String? ?? 'pending';
         _streak = (data['streak_days'] as num?)?.toInt() ?? 0;
@@ -366,7 +497,9 @@ class _DashboardScreenState extends State<DashboardScreen>
         needCheckin
             ? ApiService.getCheckinSummary(ApiService.todayIso)
             : Future.value(<String, dynamic>{}),
-        needMood ? ApiService.getMoodHistory() : Future.value(<String, dynamic>{}),
+        needMood
+            ? ApiService.getMoodHistory()
+            : Future.value(<String, dynamic>{}),
         ApiService.getLatestMoodPredictions(),
       ]);
       if (!mounted) return;
@@ -388,8 +521,9 @@ class _DashboardScreenState extends State<DashboardScreen>
             todayRppg['rmssd'] != null) {
           checkin['hrv_rmssd'] = todayRppg['rmssd'];
         }
-        _checkinSummary = checkin.isEmpty ? null : checkin;
+        if (checkin.isNotEmpty) _checkinSummary = checkin;
 
+        final previousMood = _moodToday;
         _moodToday = null;
         if (todayMood is Map && todayMood.isNotEmpty) {
           _moodToday = Map<String, dynamic>.from(todayMood);
@@ -428,6 +562,9 @@ class _DashboardScreenState extends State<DashboardScreen>
           }
           _moodToday ??= latest;
         }
+        // A failed or empty fallback must not erase the last usable mood
+        // values already on screen.
+        _moodToday ??= previousMood;
 
         // Only explicit Mood Check fields contain the 1–9 valence scale.
         // `mood_valence` is ambiguous in older API responses (it could be a
@@ -439,17 +576,20 @@ class _DashboardScreenState extends State<DashboardScreen>
 
         // Chronic Stress card falls back to todaySummary.mood_chronic_stress.
         _moodChronicStress = _numFrom(todayData?['mood_chronic_stress']) ??
-            _numFrom(todayMood?['ChronicStress']);
+            _numFrom(todayMood?['ChronicStress']) ??
+            _moodChronicStress;
 
         // HRV card: todaySummary.hrv.rmssd is the server's quality-weighted
         // average across all of today's rPPG sessions (legacy + v8) — same
         // priority the web dashboard uses before falling back to rppg/checkin.
         final hrvBlock = todayData?['hrv'];
-        _todayHrvRmssd = hrvBlock is Map ? _numFrom(hrvBlock['rmssd']) : null;
-        _hrvDoneToday =
-            todayRppg is Map && todayRppg['captured_at'] != null;
+        _todayHrvRmssd =
+            (hrvBlock is Map ? _numFrom(hrvBlock['rmssd']) : null) ??
+                _todayHrvRmssd;
+        if (todayData != null) {
+          _hrvDoneToday = todayRppg is Map && todayRppg['captured_at'] != null;
+        }
 
-        _moodSeverity = null;
         if (ApiService.isSuccess(moodPredResult)) {
           final data = moodPredResult['data'];
           if (data is Map) {
@@ -666,8 +806,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     // up (or if its response shape differs).
     DateTime? localMfg =
         DateTime.tryParse(prefs.getString('tool_done_mfg') ?? '');
-    bool mfgDone = localMfg != null &&
-        now.difference(localMfg).inDays < 7;
+    bool mfgDone = localMfg != null && now.difference(localMfg).inDays < 7;
     DateTime? mfgDate = mfgDone ? localMfg : null;
 
     try {
@@ -683,8 +822,7 @@ class _DashboardScreenState extends State<DashboardScreen>
             data['submitted_at'] as String? ??
             data['created_at'] as String?;
         final d = dateStr != null ? DateTime.tryParse(dateStr) : null;
-        final serverDone =
-            d != null && now.difference(d).inDays < 7;
+        final serverDone = d != null && now.difference(d).inDays < 7;
         if (serverDone && (mfgDate == null || d!.isAfter(mfgDate))) {
           mfgDate = d;
           mfgDone = true;
@@ -851,7 +989,9 @@ class _DashboardScreenState extends State<DashboardScreen>
       {bool revalidate = true, bool silent = false}) async {
     if (!silent) {
       setState(() {
-        _loadingComprehensive = true;
+        _loadingComprehensive = _comprehensiveLastUpdated == null &&
+            _riskTier == 'pending' &&
+            _perDiseaseScores.isEmpty;
         _comprehensiveError = null;
       });
     } else {
@@ -882,9 +1022,10 @@ class _DashboardScreenState extends State<DashboardScreen>
         final rules = (data['clinical_rules_triggered'] as List?) ?? [];
 
         double finalScore =
-            (data['final_risk_score'] as num?)?.toDouble() ?? 0.0;
+            (data['final_risk_score'] as num?)?.toDouble() ?? _finalRiskScore;
         final pcosSpecific =
-            (data['pcos_specific_score'] as num?)?.toDouble() ?? 0.0;
+            (data['pcos_specific_score'] as num?)?.toDouble() ??
+                _pcosSpecificScore;
         if (finalScore == 0.0 && pcosSpecific > 0.0) finalScore = pcosSpecific;
 
         DateTime? lastUpdated;
@@ -896,19 +1037,21 @@ class _DashboardScreenState extends State<DashboardScreen>
         setState(() {
           _finalRiskScore = finalScore;
           _pcosSpecificScore = pcosSpecific;
-          _riskTier = (data['risk_tier'] as String?) ?? 'pending';
+          _riskTier = (data['risk_tier'] as String?) ?? _riskTier;
           _dataCompletenessPct =
-              (data['data_completeness_pct'] as num?)?.toInt() ?? 0;
-          _perDiseaseScores = perDiseaseScores.map((k, v) {
-            if (v is num) return MapEntry(k, v.toDouble());
-            if (v is Map) {
-              final score = (v['unified_score'] as num?)?.toDouble() ??
-                  (v['score'] as num?)?.toDouble() ??
-                  0.0;
-              return MapEntry(k, score);
-            }
-            return MapEntry(k, 0.0);
-          });
+              (data['data_completeness_pct'] as num?)?.toInt() ??
+                  _dataCompletenessPct;
+          if (perDiseaseScores.isNotEmpty)
+            _perDiseaseScores = perDiseaseScores.map((k, v) {
+              if (v is num) return MapEntry(k, v.toDouble());
+              if (v is Map) {
+                final score = (v['unified_score'] as num?)?.toDouble() ??
+                    (v['score'] as num?)?.toDouble() ??
+                    0.0;
+                return MapEntry(k, score);
+              }
+              return MapEntry(k, 0.0);
+            });
           final unified = data['unified_disease_scores'];
           _perDiseaseModels = {
             if (unified is Map)
@@ -923,36 +1066,45 @@ class _DashboardScreenState extends State<DashboardScreen>
                 e.key: ((e.value as Map)['contributing_models'] as num).toInt()
           };
           final si = data['symptom_intensity_risks'];
-          _compSymptomIntensity =
-              si is Map && si.isNotEmpty ? Map<String, dynamic>.from(si) : null;
+          if (si is Map && si.isNotEmpty) {
+            _compSymptomIntensity = Map<String, dynamic>.from(si);
+          }
           final ap = data['all_predictions'];
-          _allPredictions =
-              ap is Map && ap.isNotEmpty ? Map<String, dynamic>.from(ap) : null;
+          if (ap is Map && ap.isNotEmpty) {
+            _allPredictions = Map<String, dynamic>.from(ap);
+          }
           final rs = data['rppg_status'];
-          _rppgStatus = rs is Map ? Map<String, dynamic>.from(rs) : null;
+          if (rs is Map) _rppgStatus = Map<String, dynamic>.from(rs);
           final rr = data['rppg_risks'];
-          _compRppgRisks =
-              rr is Map && rr.isNotEmpty ? Map<String, dynamic>.from(rr) : null;
+          if (rr is Map && rr.isNotEmpty) {
+            _compRppgRisks = Map<String, dynamic>.from(rr);
+          }
           _clinicalRulesTriggered = rules.cast<String>();
           _comprehensiveLastUpdated = lastUpdated ?? DateTime.now();
         });
       } else if (ApiService.isSuccess(pcosResult)) {
         final pcosData = (pcosResult['data'] as Map<String, dynamic>?) ?? {};
         setState(() {
-          _finalRiskScore = (pcosData['risk_score'] as num?)?.toDouble() ?? 0.0;
-          _riskTier = (pcosData['risk_tier'] as String?) ?? 'pending';
+          _finalRiskScore =
+              (pcosData['risk_score'] as num?)?.toDouble() ?? _finalRiskScore;
+          _riskTier = (pcosData['risk_tier'] as String?) ?? _riskTier;
           _dataCompletenessPct =
-              (pcosData['data_completeness_pct'] as num?)?.toInt() ?? 0;
+              (pcosData['data_completeness_pct'] as num?)?.toInt() ??
+                  _dataCompletenessPct;
         });
       } else {
-        setState(() => _comprehensiveError =
-            'Score not yet available. Complete check-ins to generate your risk score.');
+        if (_comprehensiveLastUpdated == null && _perDiseaseScores.isEmpty) {
+          setState(() => _comprehensiveError =
+              'Score not yet available. Complete check-ins to generate your risk score.');
+        }
       }
     } catch (e) {
       debugPrint('>>> _loadComprehensivePrediction error: $e');
       if (mounted) {
-        setState(() => _comprehensiveError =
-            'Could not load risk score. Pull to refresh.');
+        if (_comprehensiveLastUpdated == null && _perDiseaseScores.isEmpty) {
+          setState(() => _comprehensiveError =
+              'Could not load risk score. Pull to refresh.');
+        }
       }
     } finally {
       if (mounted) setState(() => _loadingComprehensive = false);
@@ -1012,12 +1164,8 @@ class _DashboardScreenState extends State<DashboardScreen>
           if (v is Map && v['score'] != null) si[e.value] = v;
         }
         setState(() => _symptomIntensity = _maleFilter(si.isEmpty ? null : si));
-      } else {
-        setState(() => _symptomIntensity = null);
       }
-    } catch (_) {
-      if (mounted) setState(() => _symptomIntensity = null);
-    }
+    } catch (_) {}
   }
 
   Future<void> _loadMenstrualPredictions() async {
@@ -1029,12 +1177,8 @@ class _DashboardScreenState extends State<DashboardScreen>
         final preds = data['predictions'] as Map<String, dynamic>?;
         setState(() => _menstrualPredictions =
             _maleFilter((preds != null && preds.isNotEmpty) ? preds : null));
-      } else {
-        setState(() => _menstrualPredictions = null);
       }
-    } catch (_) {
-      if (mounted) setState(() => _menstrualPredictions = null);
-    }
+    } catch (_) {}
   }
 
   Future<void> _loadRppgPredictions() async {
@@ -1058,7 +1202,6 @@ class _DashboardScreenState extends State<DashboardScreen>
         });
       } else {
         setState(() {
-          _rppgMetabolic = null;
           _rppgMetabolicUnavailable = true;
         });
       }
@@ -1073,15 +1216,12 @@ class _DashboardScreenState extends State<DashboardScreen>
         });
       } else {
         setState(() {
-          _rppgStress = null;
           _rppgStressUnavailable = true;
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
-          _rppgMetabolic = null;
-          _rppgStress = null;
           _rppgMetabolicUnavailable = true;
           _rppgStressUnavailable = true;
         });
@@ -1120,16 +1260,11 @@ class _DashboardScreenState extends State<DashboardScreen>
         });
       } else {
         setState(() {
-          _moodPredictions = null;
           _moodUnavailable = true;
         });
       }
     } catch (_) {
-      if (mounted)
-        setState(() {
-          _moodPredictions = null;
-          _moodUnavailable = true;
-        });
+      if (mounted) setState(() => _moodUnavailable = true);
     }
   }
 
@@ -2248,8 +2383,8 @@ class _DashboardScreenState extends State<DashboardScreen>
       section('Mood Analysis', Icons.psychology_alt_outlined,
           const Color(0xFF9C6ADE), _moodAnalysisSource(),
           scoreKey: 'risk_score', pending: 'Log mood for 3+ days'),
-      section('Lab Uploads', Icons.science_outlined,
-          const Color(0xFF0E8A6D), _ap('lab'),
+      section('Lab Uploads', Icons.science_outlined, const Color(0xFF0E8A6D),
+          _ap('lab'),
           scoreKey: 'risk_score'),
     ];
     final visible = children.where((w) => w is! SizedBox).toList();

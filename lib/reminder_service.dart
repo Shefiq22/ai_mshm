@@ -71,10 +71,9 @@ class ReminderService {
         <AndroidFlutterLocalNotificationsPlugin>();
     await androidImpl?.createNotificationChannel(_channel);
 
-    // Notifications are only for signed-in users. When signed out (or after
-    // the 3-day session expires) make sure any previously scheduled reminders
-    // are cancelled and never prompt for permission. ensureSessionValid also
-    // clears expired tokens so reminders can't outlive the session.
+    // Notifications are only for sessions accepted by the backend. When
+    // signed out or the refresh credential is confirmed invalid, cancel all
+    // reminders and never prompt for permission.
     if (!await ApiService.ensureSessionValid()) {
       _timer?.cancel();
       _timer = null;

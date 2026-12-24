@@ -86,9 +86,9 @@ class _SplashScreenState extends State<SplashScreen>
         return;
       }
 
-      // Auto-login: a session younger than 3 days skips the welcome/login
-      // flow entirely. Once it expires the tokens are cleared and reminders
-      // are cancelled, so notifications only ever arrive while signed in.
+      // Restore credentials under the backend's access/refresh-token policy.
+      // A transient validation outage keeps the user in the app with cached
+      // data; only an explicit refresh rejection requires sign-in again.
       final valid = await ApiService.ensureSessionValid();
       if (!valid) {
         await ReminderService.cancelAll();
@@ -100,6 +100,16 @@ class _SplashScreenState extends State<SplashScreen>
 
       var route = AppRoutes.dashboard;
       Map<String, dynamic>? user;
+      // Restore the last successful authenticated identity before making a
+      // network request. This keeps route selection stable during an outage;
+      // the fresh /auth/me response below remains authoritative when online.
+      final cachedMe = await ApiService.getCached('/auth/me/');
+      if (cachedMe != null &&
+          ApiService.isSuccess(cachedMe) &&
+          cachedMe['data'] is Map) {
+        user = Map<String, dynamic>.from(cachedMe['data'] as Map);
+        route = ApiService.loginRouteFor(user);
+      }
       try {
         final me = await ApiService.getMe().timeout(const Duration(seconds: 8));
         if (ApiService.isSuccess(me) && me['data'] is Map) {
@@ -107,8 +117,8 @@ class _SplashScreenState extends State<SplashScreen>
           route = ApiService.loginRouteFor(user);
         }
       } catch (_) {
-        // Transient backend failure — keep the user signed in and let the
-        // dashboard retry; only an explicit auth failure clears the session.
+        // Transient backend failure — keep the locally restored route and
+        // signed-in session; only a confirmed invalid refresh clears it.
       }
       if (!mounted) return;
       if (!await ApiService.isLoggedIn) {
