@@ -156,6 +156,7 @@ class ApiService {
       final decoded = jsonDecode(r.body);
       if (decoded is Map<String, dynamic>) {
         decoded['_statusCode'] = r.statusCode;
+        decoded['_fromCache'] = r.headers['x-aimher-cache'] == 'last-known-good';
         if (r.statusCode == 402 && _isSubscriptionInactiveBody(decoded)) {
           decoded['_subscriptionInactive'] = true;
           onSubscriptionInactive?.call(decoded);
@@ -330,8 +331,14 @@ class ApiService {
   static String _cacheKey(String account, String path) =>
       'api_cache_${base64Url.encode(utf8.encode('$account\n$path'))}';
 
-  static Future<String?> _activeCacheAccount() =>
-      _storage.read(key: _kActiveCacheAccount);
+  static Future<String?> _activeCacheAccount() async {
+    try {
+      return await _storage.read(key: _kActiveCacheAccount);
+    } catch (_) {
+      // Cache metadata is optional; it must never block an authenticated GET.
+      return null;
+    }
+  }
 
   static Future<void> _activateCacheAccount(Map<String, dynamic> user) async {
     final identity = user['unique_id'] ?? user['id'] ?? user['email'];
@@ -359,6 +366,17 @@ class ApiService {
 
   static Future<void> _writeApiCache(
       String path, String account, http.Response response) async {
+    try {
+      await _persistApiCache(path, account, response);
+    } catch (_) {
+      // A successful HTTP response is still authoritative if local storage
+      // is full or unavailable. Never replace it with an older cached body.
+      debugPrint('>>> secure cache write skipped (${path.split('?').first})');
+    }
+  }
+
+  static Future<void> _persistApiCache(
+      String path, String account, http.Response response) async {
     if (!_isCacheableGet(path) ||
         response.statusCode < 200 ||
         response.statusCode >= 300 ||
@@ -382,13 +400,28 @@ class ApiService {
 
   static Future<http.Response?> _readApiCache(
       String path, String? account) async {
+    try {
+      return await _readStoredApiCache(path, account);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<http.Response?> _readStoredApiCache(
+      String path, String? account) async {
     if (account == null || !_isCacheableGet(path) || !await isLoggedIn) {
       return null;
     }
     final body = await _storage.read(key: _cacheKey(account, path));
     if (body == null || body.isEmpty) return null;
     try {
-      if (jsonDecode(body) is! Map<String, dynamic>) return null;
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      // Yesterday's completion flags must not be restored as today's.
+      if (path == '/checkin/today/' &&
+          (decoded['data'] is! Map || decoded['data']['date'] != todayIso)) {
+        return null;
+      }
     } catch (_) {
       return null;
     }
@@ -447,7 +480,7 @@ class ApiService {
 
   static Future<http.Response> _authedGet(String path) async {
     final account = await _activeCacheAccount();
-    final requestKey = '${account ?? 'no-account'}::$path';
+    final requestKey = '$_sessionGeneration::${account ?? 'no-account'}::$path';
     final inFlight = _getInFlight[requestKey];
     if (inFlight != null) return inFlight;
     final request = _authedGetWithCache(path, account);
