@@ -27,6 +27,9 @@ class _DashboardScreenState extends State<DashboardScreen>
   // ── today status ──────────────────────────────────────────────────────────
   bool _loadingToday = true;
   bool _todayStatusLoaded = false;
+  Future<void>? _todayStatusInFlight;
+  Future<void>? _dashboardRefresh;
+  String? _pipelineTriggeredDate;
   String _morningStatus = 'pending';
   String _eveningStatus = 'pending';
   int _streak = 0;
@@ -204,10 +207,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       // Plan status may have changed while away (trial expiry, payment) —
       // refresh the cached subscription so gates stay accurate.
       SubscriptionService.instance.refreshNow();
-      _loadTodayStatus();
-      _loadToolsCompletion();
-      _loadTodaySummary();
-      _loadAllPredictions();
+      unawaited(_refreshDashboard());
     }
   }
 
@@ -229,11 +229,24 @@ class _DashboardScreenState extends State<DashboardScreen>
     // warming up before the real requests go out.
     ApiService.wakeUp();
     ApiService.connectSocket();
-    unawaited(_restoreCachedDashboard());
+    unawaited(_initializeDashboard());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       WellnessTipPopup.start(context);
     });
+    // Load notifications so the dashboard bell badge shows the unread count.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) NotificationsProvider.of(context).loadNotifications();
+    });
+  }
+
+  Future<void> _initializeDashboard() async {
+    try {
+      await _restoreCachedDashboard();
+    } catch (_) {
+      debugPrint('>>> dashboard cache restore skipped');
+    }
+    if (!mounted) return;
     _loadSex();
     _loadTodayStatus();
     _loadUserProfile();
@@ -245,9 +258,27 @@ class _DashboardScreenState extends State<DashboardScreen>
     // Node ML service — stagger them so the critical cards paint first and
     // the single-worker backend isn't hit with a ~15-request burst.
     _loadDeferredSections();
-    // Load notifications so the dashboard bell badge shows the unread count
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) NotificationsProvider.of(context).loadNotifications();
+  }
+
+  Future<void> _refreshDashboard() {
+    final pending = _dashboardRefresh;
+    if (pending != null) return pending;
+    final refresh = Future.wait([
+      _loadUserProfile(),
+      _loadTodayStatus(),
+      _loadComprehensivePrediction(),
+      _loadAllPredictions(),
+      _loadTodaySummary(),
+      _loadLatestRmssd(),
+      _loadToolsCompletion(),
+      _loadMoodCheckToday(),
+      _loadPassiveSensing(),
+    ]).then<void>((_) {});
+    _dashboardRefresh = refresh;
+    if (mounted) setState(() {});
+    return refresh.whenComplete(() {
+      _dashboardRefresh = null;
+      if (mounted) setState(() {});
     });
   }
 
@@ -436,31 +467,51 @@ class _DashboardScreenState extends State<DashboardScreen>
     });
   }
 
-  Future<void> _loadTodayStatus() async {
+  Future<void> _loadTodayStatus() {
+    final pending = _todayStatusInFlight;
+    if (pending != null) return pending;
+    final request = _fetchTodayStatus();
+    _todayStatusInFlight = request;
+    return request.whenComplete(() => _todayStatusInFlight = null);
+  }
+
+  Future<void> _fetchTodayStatus() async {
     if (!_todayStatusLoaded) setState(() => _loadingToday = true);
     try {
       final result = await ApiService.getTodayStatus();
       if (!mounted) return;
       if (!ApiService.isSuccess(result) || result['data'] is! Map) {
+        debugPrint('>>> check-in status rejected: HTTP ${result['_statusCode']}');
         setState(() => _todayStatusError =
             'Could not refresh check-in status. Pull down to retry.');
         return;
       }
       final data = (result['data'] as Map<String, dynamic>?) ?? {};
-      if (data.isEmpty) return;
+      if (data.isEmpty) {
+        setState(() => _todayStatusError =
+            'Check-in status was unavailable. Tap Retry to refresh.');
+        return;
+      }
+      final fromCache = result['_fromCache'] == true;
       final missed = data['missed_yesterday'];
       setState(() {
-        _todayStatusLoaded = true;
+        _todayStatusLoaded = !fromCache;
         _morningStatus = data['morning_status'] as String? ?? 'pending';
         _eveningStatus = data['evening_status'] as String? ?? 'pending';
         _streak = (data['streak_days'] as num?)?.toInt() ?? 0;
         _completeness = (data['completeness_pct'] as num?)?.toInt() ?? 0;
         _missedYesterday =
             missed == true || (missed is List && missed.isNotEmpty);
-        _todayStatusError = null;
+        _todayStatusError = fromCache
+            ? 'Showing saved check-in status. Tap Retry to refresh.'
+            : null;
       });
-      if (_morningStatus == 'complete' && _eveningStatus == 'complete') {
-        _triggerMLPipeline();
+      if (!fromCache &&
+          _morningStatus == 'complete' &&
+          _eveningStatus == 'complete' &&
+          _pipelineTriggeredDate != ApiService.todayIso) {
+        _pipelineTriggeredDate = ApiService.todayIso;
+        unawaited(_triggerMLPipeline());
       }
     } catch (e) {
       debugPrint('>>> _loadTodayStatus error: $e');
@@ -1286,7 +1337,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   Future<void> _triggerMLPipeline() async {
     try {
       await Future.wait([
-        ApiService.runMenstrualPrediction(),
+        if (_userSex == 'female') ApiService.runMenstrualPrediction(),
         ApiService.predictMentalHealth(),
         ApiService.predictMetabolic(),
         ApiService.predictCardioNeuro(),
@@ -1377,18 +1428,7 @@ class _DashboardScreenState extends State<DashboardScreen>
               ),
               Expanded(
                 child: RefreshIndicator(
-                  onRefresh: () async {
-                    await Future.wait([
-                      _loadTodayStatus(),
-                      _loadComprehensivePrediction(),
-                      _loadAllPredictions(),
-                      _loadTodaySummary(),
-                      _loadLatestRmssd(),
-                      _loadToolsCompletion(),
-                      _loadMoodCheckToday(),
-                      _loadPassiveSensing(),
-                    ]);
-                  },
+                  onRefresh: _refreshDashboard,
                   child: SingleChildScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
@@ -2624,13 +2664,13 @@ class _DashboardScreenState extends State<DashboardScreen>
             style: const TextStyle(fontSize: 13, color: AppColors.riskHigh),
           )),
           TextButton(
-            onPressed: _loadTodayStatus,
+            onPressed: _dashboardRefresh == null ? _refreshDashboard : null,
             style: TextButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-            child: const Text('Retry',
-                style: TextStyle(
+            child: Text(_dashboardRefresh == null ? 'Retry' : 'Refreshing…',
+                style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: AppColors.riskHigh)),

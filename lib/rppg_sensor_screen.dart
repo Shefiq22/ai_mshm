@@ -764,36 +764,48 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
         ]),
       );
 
+  String _historyMetric(dynamic value, String unit) {
+    final number = value is num ? value.toDouble() : double.tryParse('$value');
+    if (number == null || !number.isFinite) return '—';
+    return '${number.round()} $unit';
+  }
+
   Widget _sessionHistoryCard() => _card(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             const Icon(Icons.show_chart, size: 18, color: AppColors.primary),
             const SizedBox(width: 8),
-            Text('Session History ($_nSessions)',
-                style: AppTextStyles.cardTitle),
+            Expanded(
+              child: Text('Session History ($_nSessions)',
+                  style: AppTextStyles.cardTitle),
+            ),
           ]),
           const SizedBox(height: 8),
           for (final s in _sessions.take(10))
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(_fmtSessionDate(s),
+                    Text(_fmtSessionDate(s),
                           style: TextStyle(
                               fontSize: 12,
                               color: AppColors.textDark,
                               fontWeight: FontWeight.w600)),
-                    ),
-                    Text(
-                        // FIX: real key is 'heartRate' (camelCase), not
-                        // 'heart_rate' — this was always showing '—'.
-                        'HR ${s['heartRate'] ?? s['heart_rate'] ?? s['hr'] ?? '—'}  '
-                        'RMSSD ${s['rmssd'] ?? '—'}',
-                        style: TextStyle(
-                            fontSize: 12, color: AppColors.textMedium)),
-                    const SizedBox(width: 8),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'HR ${_historyMetric(s['heartRate'] ?? s['heart_rate'] ?? s['hr'], 'bpm')}',
+                          style: TextStyle(fontSize: 12, color: AppColors.textMedium),
+                        ),
+                        Text(
+                          'RMSSD ${_historyMetric(s['rmssd'], 'ms')}',
+                          style: TextStyle(fontSize: 12, color: AppColors.textMedium),
+                        ),
                     Builder(builder: (context) {
                       final q = _sessionQualityOf(s);
                       return Container(
@@ -809,6 +821,8 @@ class _RppgSensorScreenState extends State<RppgSensorScreen> {
                                 color: q.color)),
                       );
                     }),
+                      ],
+                    ),
                   ]),
             ),
         ]),

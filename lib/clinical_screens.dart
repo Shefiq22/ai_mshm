@@ -52,6 +52,7 @@ class _LabUploadState extends State<LabUploadScreen>
 
   bool _uploading = false;
   bool _saving = false;
+  bool _isFemale = false;
   String? _saveError;
   DateTime? _resultDate;
 
@@ -99,6 +100,19 @@ class _LabUploadState extends State<LabUploadScreen>
   void initState() {
     super.initState();
     _loadHistory();
+    _loadPatientGender();
+  }
+
+  Future<void> _loadPatientGender() async {
+    try {
+      final response = await ApiService.getMe();
+      if (!mounted || !ApiService.isSuccess(response)) return;
+      final data = response['data'];
+      final gender = data is Map ? data['gender'] : null;
+      setState(() => _isFemale = '$gender'.trim().toLowerCase() == 'female');
+    } catch (_) {
+      // Female-specific context stays hidden until the profile is confirmed.
+    }
   }
 
   @override
@@ -117,14 +131,15 @@ class _LabUploadState extends State<LabUploadScreen>
   Map<String, dynamic> _buildContext() {
     final ctx = <String, dynamic>{};
     final day = int.tryParse(_cycleDayCtrl.text.trim());
-    if (day != null && day >= 1 && day <= 45) ctx['cycle_day'] = day;
+    if (_isFemale && day != null && day >= 1 && day <= 45) ctx['cycle_day'] = day;
     if (_fasting != null) ctx['fasting_confirmed'] = _fasting == 'yes';
-    if (_pregnant != null) ctx['pregnant'] = _pregnant == 'yes';
-    if (_contraception != null) {
+    if (_isFemale && _pregnant != null) ctx['pregnant'] = _pregnant == 'yes';
+    if (_isFemale && _contraception != null) {
       ctx['hormonal_contraception'] = _contraception == 'yes';
     }
     if (_metformin != null) ctx['metformin'] = _metformin == 'yes';
-    if (_symptoms.isNotEmpty) ctx['symptoms'] = _symptoms.toList();
+    final symptoms = _symptoms.where((s) => _isFemale || s != 'missed_periods').toList();
+    if (symptoms.isNotEmpty) ctx['symptoms'] = symptoms;
     return ctx;
   }
 
@@ -388,7 +403,7 @@ class _LabUploadState extends State<LabUploadScreen>
                         'Helps interpretation account for timing and medications.',
                         style: AppTextStyles.smallText),
                     const SizedBox(height: 12),
-                    TextField(
+                    if (_isFemale) TextField(
                       controller: _cycleDayCtrl,
                       keyboardType: TextInputType.number,
                       style: AppTextStyles.inputText,
@@ -400,9 +415,9 @@ class _LabUploadState extends State<LabUploadScreen>
                     const SizedBox(height: 10),
                     _contextToggle('Fasting sample', _fasting,
                         (v) => setState(() => _fasting = v)),
-                    _contextToggle('Currently pregnant', _pregnant,
+                    if (_isFemale) _contextToggle('Currently pregnant', _pregnant,
                         (v) => setState(() => _pregnant = v)),
-                    _contextToggle('On hormonal contraception',
+                    if (_isFemale) _contextToggle('On hormonal contraception',
                         _contraception,
                         (v) => setState(() => _contraception = v)),
                     _contextToggle('Taking metformin', _metformin,
@@ -411,7 +426,7 @@ class _LabUploadState extends State<LabUploadScreen>
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: _symptomOptions.entries.map((e) {
+                      children: _symptomOptions.entries.where((e) => _isFemale || e.key != 'missed_periods').map((e) {
                         final selected = _symptoms.contains(e.key);
                         return FilterChip(
                           label: Text(e.value,

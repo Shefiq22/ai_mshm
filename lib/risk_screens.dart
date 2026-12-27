@@ -25,6 +25,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
   double _riskScore = 0.0;
   String _riskTier = 'Pending';
   int _dataCompletenessPct = 0;
+  Set<String> _receivedDataSources = {};
   String? _userSex;
   Map<String, double> _perDiseaseScores = {};
   Map<String, dynamic>? _passiveSensing;
@@ -46,6 +47,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
     setState(() {
       _loading = true;
       _error = null;
+      _receivedDataSources = {};
     });
     try {
       var sex = (await SharedPreferences.getInstance()).getString('user_sex');
@@ -62,7 +64,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
           }
         } catch (_) {}
       }
-      _userSex = sex;
+      _userSex = sex?.trim().toLowerCase();
 
       final results = await Future.wait([
         ApiService.getComprehensivePrediction(),
@@ -81,6 +83,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
 
       if (ApiService.isSuccess(comp)) {
         final data = (comp['data'] as Map<String, dynamic>?) ?? {};
+        _receivedDataSources = _parseReceivedDataSources(data);
         double finalScore =
             (data['final_risk_score'] as num?)?.toDouble() ?? 0.0;
         final pcosSpecific =
@@ -106,6 +109,7 @@ class _RiskScoreState extends State<RiskScoreScreen>
         _drivers = _parseDrivers(data['shap_drivers']);
       } else if (ApiService.isSuccess(pcos)) {
         final pData = (pcos['data'] as Map<String, dynamic>?) ?? pcos;
+        _receivedDataSources = _parseReceivedDataSources(pData);
         _riskScore = (pData['risk_score'] as num?)?.toDouble() ?? 0.0;
         _riskTier = (pData['risk_tier'] as String?) ?? 'Pending';
         _dataCompletenessPct =
@@ -256,12 +260,32 @@ class _RiskScoreState extends State<RiskScoreScreen>
   }
 
   // ── Data Sources ──────────────────────────────────────────────────────────
-  static const List<(String, String)> _dataSources = [
-    ('📝', 'Symptom Check-ins'),
-    ('🩸', 'Menstrual Tracking'),
-    ('❤️', 'rPPG / HRV'),
-    ('📷', 'rPPG V8'),
-    ('😊', 'Mood Tracking'),
+  Set<String> _parseReceivedDataSources(Map<String, dynamic> data) {
+    final received = <String>{};
+    final layers = data['data_layers_used'];
+    if (layers is List) received.addAll(layers.whereType<String>());
+    final sources = data['data_sources'];
+    if (sources is List) {
+      for (final source in sources.whereType<Map>()) {
+        final layer = source['layer'];
+        if (layer is! String) continue;
+        if (source['active'] == true) {
+          received.add(layer);
+        } else if (source['active'] == false) {
+          received.remove(layer);
+        }
+      }
+    }
+    return received;
+  }
+
+  static const List<(String, String, String)> _dataSources = [
+    ('symptom', '📝', 'Symptom Check-ins'),
+    ('menstrual', '🩸', 'Menstrual Tracking'),
+    ('rppg', '❤️', 'rPPG / HRV'),
+    ('rppg_v8', '📷', 'rPPG V8'),
+    ('mood', '😊', 'Mood Tracking'),
+    ('lab', '🧪', 'Lab Uploads'),
   ];
 
   Widget _buildDataSourcesCard() {
@@ -310,17 +334,28 @@ class _RiskScoreState extends State<RiskScoreScreen>
           ),
         ),
         const SizedBox(height: 12),
-        for (final s in _dataSources) ...[
+        for (final s in _dataSources.where((source) =>
+            source.$1 != 'menstrual' || _userSex == 'female')) ...[
           Row(children: [
-            Text(s.$1, style: const TextStyle(fontSize: 16)),
+            Text(s.$2, style: const TextStyle(fontSize: 16)),
             const SizedBox(width: 10),
             Expanded(
-                child: Text(s.$2,
+                child: Text(s.$3,
                     style: AppTextStyles.cardTitle.copyWith(fontSize: 13.5))),
-            if (complete)
-              const Icon(Icons.check_circle, size: 15, color: AppColors.riskLow)
-            else
-              Icon(Icons.circle_outlined, size: 15, color: AppColors.textLight),
+            Semantics(
+              label: _receivedDataSources.contains(s.$1)
+                  ? '${s.$3}: data received'
+                  : '${s.$3}: data not available in this assessment',
+              child: Icon(
+                _receivedDataSources.contains(s.$1)
+                    ? Icons.check_circle
+                    : Icons.circle_outlined,
+                size: 18,
+                color: _receivedDataSources.contains(s.$1)
+                    ? AppColors.riskLow
+                    : AppColors.textLight,
+              ),
+            ),
           ]),
           const SizedBox(height: 8),
         ],
