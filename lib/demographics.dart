@@ -58,7 +58,8 @@ class _DemographicsScreenState extends State<DemographicsScreen> {
   };
 
   static const _ethnicities = {
-    'african': 'African',
+    'african': 'Black African',
+    'african_american': 'African American',
     'asian': 'Asian',
     'caucasian': 'White / Caucasian',
     'hispanic': 'Hispanic / Latino',

@@ -36,7 +36,8 @@ class _OnboardingFlowState extends State<OnboardingFlow>
 
   final Map<String, String> _ethnicityMap = {
     'White / Caucasian':        'white',
-    'Black / African American': 'black',
+    'Black African':            'african',
+    'African American':         'african_american',
     'Hispanic / Latino':        'hispanic',
     'Asian':                    'asian',
     'South Asian':              'south_asian',

@@ -130,6 +130,53 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
   }
 
+  Future<void> _openDemographics() async {
+    await Navigator.pushNamed(context, AppRoutes.demographics);
+    if (mounted) await _loadHcc();
+  }
+
+  String _demographicValue(String key) {
+    if (_loadingHcc && _onboarding.isEmpty) return 'Loading…';
+    final value = _onboarding[key]?.toString().trim() ?? '';
+    if (value.isEmpty) return 'Not set';
+    if (key == 'blood_group' || key == 'genotype') return value.toUpperCase();
+    const labels = {
+      'african': 'Black African',
+      'african_american': 'African American',
+      'black': 'Black / African American',
+      'white': 'White / Caucasian',
+      'caucasian': 'White / Caucasian',
+      'hispanic': 'Hispanic / Latino',
+      'mixed': 'Mixed / Other',
+      'prefer_not': 'Prefer not to say',
+      'prefer_not_to_say': 'Prefer not to say',
+      'ghanian': 'Ghanaian',
+    };
+    return labels[value.toLowerCase()] ?? value.replaceAll('_', ' ')
+        .split(' ').map((word) => word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}').join(' ');
+  }
+
+  Widget _demographicsSummary() => Padding(
+    padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final field in const {
+        'ethnicity': 'Ethnicity',
+        'nationality': 'Nationality',
+        'blood_group': 'Blood Group',
+        'genotype': 'Genotype',
+      }.entries)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(field.value, style: AppTextStyles.smallText),
+            const SizedBox(height: 3),
+            Text(_demographicValue(field.key), style: AppTextStyles.cardTitle),
+          ]),
+        ),
+      TextButton(onPressed: _openDemographics, child: const Text('Edit demographics')),
+    ]),
+  );
+
   String get _initials {
     final parts = _fullName.trim().split(' ');
     if (parts.length >= 2) {
@@ -624,10 +671,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     iconBg: const Color(0xFFE8F5E9),
                     iconColor: AppColors.primary,
                     label: 'Demographics',
-                    subtitle: 'Age, gender, physical stats',
-                    onTap: () =>
-                        Navigator.pushNamed(context, AppRoutes.demographics),
+                    subtitle: 'Personal and physical details',
+                    onTap: _openDemographics,
                   ),
+                  _demographicsSummary(),
                   Divider(height: 1, color: AppColors.divider, indent: 60),
                   _SettingsRow(
                     icon: Icons.local_hospital_outlined,
