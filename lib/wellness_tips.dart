@@ -4,6 +4,71 @@ library;
 
 enum TipSlot { morning, day, evening }
 
+/// Who a tip is written for. [TipAudience.all] tips are safe for everyone;
+/// [TipAudience.female] tips mention menstrual-cycle / reproductive-health
+/// concepts and must not be shown to male users (and vice versa).
+enum TipAudience { all, female, male }
+
+/// Classifies a tip by audience using keyword markers. Female markers are
+/// deliberately specific ("your cycle", "ovulation", "PCOS", ...) so generic
+/// phrases like "REM cycles" or "hormones respond to steady care" stay
+/// neutral. Male markers are included for future tips even though the
+/// current pool has none.
+TipAudience tipAudienceFor(String tip) {
+  final t = tip.toLowerCase();
+  const maleMarkers = [
+    'prostate',
+    'testosterone',
+    'andropause',
+    'erectile',
+    'sperm count',
+  ];
+  for (final m in maleMarkers) {
+    if (t.contains(m)) return TipAudience.male;
+  }
+  const femaleMarkers = [
+    'cycle-related',
+    'your cycle',
+    'cycles are',
+    'cycle feels',
+    'cycle symptoms',
+    'cycle logging',
+    'cycle clues',
+    'cycle data',
+    'cycle regularity',
+    'cycle length',
+    'disrupt cycles',
+    'comparing your cycle',
+    'part of your cycle',
+    'phase of your cycle',
+    'menstrual',
+    'ovulat',
+    'progesterone',
+    'bbt rise',
+    'pregnan',
+    'postpartum',
+    'conceive',
+    'pcos',
+    'luteal',
+    'follicular',
+    'endometr',
+    'menopause',
+  ];
+  for (final m in femaleMarkers) {
+    if (t.contains(m)) return TipAudience.female;
+  }
+  return TipAudience.all;
+}
+
+/// Whether [tip] may be shown to a user with the given gender
+/// ('male'/'female'; null/unknown shows everything).
+bool tipAllowedForGender(String tip, String? gender) {
+  final audience = tipAudienceFor(tip);
+  if (gender == 'male') return audience != TipAudience.female;
+  if (gender == 'female') return audience != TipAudience.male;
+  return true;
+}
+
 TipSlot classifyTip(String tip) {
   final t = tip.toLowerCase();
   if (t.contains('this evening') ||
@@ -26,21 +91,25 @@ TipSlot classifyTip(String tip) {
   return TipSlot.day;
 }
 
-Map<TipSlot, List<String>>? _poolCache;
+final Map<String, Map<TipSlot, List<String>>> _poolCache = {};
 
-/// Tips bucketed by slot, computed once — the pool is large so callers
-/// should not re-classify on every build.
-Map<TipSlot, List<String>> get classifiedTips {
-  if (_poolCache != null) return _poolCache!;
-  final pools = {
-    TipSlot.morning: <String>[],
-    TipSlot.day: <String>[],
-    TipSlot.evening: <String>[],
-  };
-  for (final tip in kWellnessTips) {
-    pools[classifyTip(tip)]!.add(tip);
-  }
-  return _poolCache = pools;
+/// Tips bucketed by slot for the given gender ('male'/'female'/null),
+/// computed once per gender — the pool is large so callers should not
+// re-classify on every build. Gender-mismatched tips are excluded.
+Map<TipSlot, List<String>> classifiedTipsFor([String? gender]) {
+  final key = gender ?? '';
+  return _poolCache.putIfAbsent(key, () {
+    final pools = {
+      TipSlot.morning: <String>[],
+      TipSlot.day: <String>[],
+      TipSlot.evening: <String>[],
+    };
+    for (final tip in kWellnessTips) {
+      if (!tipAllowedForGender(tip, gender)) continue;
+      pools[classifyTip(tip)]!.add(tip);
+    }
+    return pools;
+  });
 }
 
 /// Time-of-day window used for popup scheduling and tip selection.
@@ -64,9 +133,10 @@ int tipCapForWindow(TipWindow w) => switch (w) {
 
 /// Tips appropriate for the current time of day. Morning window prefers
 /// morning-tagged tips, evening window prefers evening-tagged ones, and
-/// afternoon/night fall back to the general pool.
-List<String> tipsForHour(int hour) {
-  final pools = classifiedTips;
+/// afternoon/night fall back to the general pool. [gender] filters out
+/// tips written for the opposite sex.
+List<String> tipsForHour(int hour, {String? gender}) {
+  final pools = classifiedTipsFor(gender);
   final morning = pools[TipSlot.morning]!;
   final evening = pools[TipSlot.evening]!;
   final day = pools[TipSlot.day]!;
@@ -77,7 +147,10 @@ List<String> tipsForHour(int hour) {
       return evening.isNotEmpty ? evening : day;
     case TipWindow.afternoon:
     case TipWindow.night:
-      return day.isNotEmpty ? day : kWellnessTips;
+      if (day.isNotEmpty) return day;
+      return kWellnessTips
+          .where((t) => tipAllowedForGender(t, gender))
+          .toList();
   }
 }
 

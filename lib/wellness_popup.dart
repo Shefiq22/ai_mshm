@@ -72,7 +72,8 @@ class WellnessTipPopup {
         return;
       }
 
-      final pool = tipsForHour(now.hour);
+      final gender = prefs.getString('user_sex');
+      final pool = tipsForHour(now.hour, gender: gender);
       if (pool.isEmpty) return;
       final tip = pool[_rotation[window]! % pool.length];
       _rotation[window] = _rotation[window]! + 1;
